@@ -802,7 +802,8 @@ fn capabilities_body() -> String {
                     "POST /__aivs__/ui/click {x, y, button?=left|right|middle, clickCount?}",
                     "POST /__aivs__/ui/screenshot {inline?}",
                     "GET  /__aivs__/ui/screenshot",
-                    "POST /__aivs__/ui/open-scene {sceneId}（前端执行：打开分镜标签页）",
+                    "POST /__aivs__/ui/open-scene {sceneId}（前端执行：工作台已加载该分镜时打开标签页）",
+                    "POST /__aivs__/ui/navigate {hash}（前端执行：路由级导航，如 #/storyboard?scriptId=1）",
                     "POST /__aivs__/ui/reload（前端执行：整页重载，用于让 UI 切到当前工程）"
                 ]
             }

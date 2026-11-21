@@ -69,12 +69,25 @@ export async function handleDevRoutes(url: URL, method: string, body: any): Prom
     return json({ ok: true, reloading: true });
   }
 
-  // 打开指定分镜标签页（等价于用户在分镜列表点击该分镜）
+  // 打开指定分镜标签页（等价于用户在分镜列表点击该分镜）。
+// 仅当当前工作台已加载该分镜时生效；否则请改用 /__aivs__/ui/navigate 切到分镜页。
   if (url.pathname === '/__aivs__/ui/open-scene' && m === 'POST') {
     const sceneId = Number(body?.sceneId);
     if (!Number.isFinite(sceneId) || sceneId <= 0) return json({ message: '缺少有效的 sceneId' }, 400);
     window.dispatchEvent(new CustomEvent('openSceneTab', { detail: { sceneId } }));
-    return json({ ok: true, sceneId });
+    return json({
+      ok: true,
+      sceneId,
+      note: '仅当当前工作台已加载该分镜时才会打开标签页；可先 POST /__aivs__/ui/navigate {"hash":"#/storyboard?scriptId=…"}',
+    });
+  }
+
+  // 路由级导航（HashRouter）：用于让界面稳定切到指定页面后再截图，例如剧本分镜页
+  if (url.pathname === '/__aivs__/ui/navigate' && m === 'POST') {
+    const hash = str(body?.hash);
+    if (!hash.startsWith('#/')) return json({ message: 'hash 必须以 #/ 开头，例如 #/storyboard?scriptId=1' }, 400);
+    location.hash = hash;
+    return json({ ok: true, hash });
   }
 
   return json({ message: `未知的开发者接口：${method} ${url.pathname}` }, 404);
