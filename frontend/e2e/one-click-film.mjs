@@ -15,6 +15,7 @@
 // 参数：
 //   --story <text>        故事描述（默认一段内置短故事）
 //   --name <text>         工程名（默认带时间戳）
+//   --project <name>      复用已存在工程（按工程名查找并打开），不再新建
 //   --text-model <name>   文本模型（默认选已配置中最便宜的文本/多模态模型）
 //   --image-model <name>  图片模型（默认优先 flash/mini）
 //   --video-model <name>  视频模型（默认优先 mini/fast）
@@ -39,6 +40,7 @@ const { values: args } = parseArgs({
   options: {
     story: { type: 'string' },
     name: { type: 'string' },
+    project: { type: 'string' },
     'text-model': { type: 'string' },
     'image-model': { type: 'string' },
     'video-model': { type: 'string' },
@@ -58,9 +60,10 @@ if (args.help) {
 一键成片脚本（frontend/e2e/one-click-film.mjs，走应用开发者 API）
 
   node e2e/one-click-film.mjs --dry-run
+  node e2e/one-click-film.mjs --project "已有工程名" --max-scenes 1
   node e2e/one-click-film.mjs --story "一句话故事" --max-scenes 2 --duration 4 --resolution 480p --no-ui
 
-选项：--story --name --text-model --image-model --video-model --max-scenes --duration --resolution --aspect --no-ui --dry-run
+选项：--story --name --project --text-model --image-model --video-model --max-scenes --duration --resolution --aspect --no-ui --dry-run
 `);
   process.exit(0);
 }
@@ -95,11 +98,12 @@ function readInfo() {
   return { ...info, file };
 }
 
-const info = readInfo();
-const BASE = `http://127.0.0.1:${info.port}`;
+let info = readInfo();
+const baseUrl = () => `http://127.0.0.1:${info.port}`;
+const BASE = baseUrl();
 
-async function api(pathname, method = 'GET', body) {
-  const res = await fetch(`${BASE}${pathname}`, {
+async function request(pathname, method, body) {
+  const res = await fetch(`${baseUrl()}${pathname}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
@@ -113,11 +117,23 @@ async function api(pathname, method = 'GET', body) {
   return { status: res.status, ok: res.ok, data };
 }
 
-async function waitReady(timeoutMs = 60000) {
+/** 应用重启会换端口与 token：失败时重读发现文件再试一次，避免脚本因重启中断 */
+async function api(pathname, method = 'GET', body, retryFresh = true) {
+  try {
+    return await request(pathname, method, body);
+  } catch (err) {
+    if (!retryFresh) throw err;
+    try { info = readInfo(); } catch { /* 应用可能正在写发现文件 */ }
+    return await request(pathname, method, body);
+  }
+}
+
+async function waitReady(timeoutMs = 90000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
     try {
-      const { data } = await api('/__aivs__/health');
+      info = readInfo();
+      const { data } = await api('/__aivs__/health', 'GET', undefined, false);
       if (data?.ready) return true;
     } catch { /* 应用重启中 */ }
     await sleep(1000);
@@ -210,11 +226,24 @@ async function waitJob(jobId, timeoutMs, label) {
   throw new Error(`${label} 超时（${Math.round(timeoutMs / 1000)}s）`);
 }
 
-// ---------- 2. 建工程（自动激活 + 刷新界面） ----------
-const created = await api('/__aivs__/projects', 'POST', { name: PROJ_NAME, open: true });
-if (!created.ok) throw new Error('建工程失败: ' + JSON.stringify(created.data).slice(0, 300));
-const projectId = created.data?.projectId;
-log('工程已创建:', PROJ_NAME, 'projectId =', projectId);
+// ---------- 2. 建工程/复用工程（自动激活 + 刷新界面） ----------
+let projectId;
+let projectName = PROJ_NAME;
+if (args.project) {
+  const list = await api('/__aivs__/projects');
+  const hit = (list.data?.projects || []).find((p) => p.name === args.project);
+  if (!hit?.path) throw new Error(`未找到工程「${args.project}」`);
+  const opened = await api('/__aivs__/projects/open', 'POST', { path: hit.path });
+  if (!opened.ok) throw new Error('打开工程失败: ' + JSON.stringify(opened.data).slice(0, 300));
+  projectId = opened.data?.projectId;
+  projectName = hit.name;
+  log('复用工程:', projectName, 'projectId =', projectId);
+} else {
+  const created = await api('/__aivs__/projects', 'POST', { name: PROJ_NAME, open: true });
+  if (!created.ok) throw new Error('建工程失败: ' + JSON.stringify(created.data).slice(0, 300));
+  projectId = created.data?.projectId;
+  log('工程已创建:', PROJ_NAME, 'projectId =', projectId);
+}
 
 const screenshots = [];
 if (!NO_UI) {
@@ -244,10 +273,11 @@ log('剧本完成: scriptId =', scriptId, '字符数 =', (gen.data.content || ''
 log('智能拆分分镜（文本模型，一次调用）…');
 const split = await api(`/api/storyboards/auto-generate/${scriptId}`, 'POST', { textModel, appendMode: false });
 if (!split.ok || !split.data?.success) throw new Error('拆分失败: ' + JSON.stringify(split.data).slice(0, 400));
+const countOf = (v) => (Array.isArray(v) ? v.length : typeof v === 'number' ? v : '—');
 log('拆分完成: 新增', split.data.count, '个分镜；资源补齐', {
-  characters: split.data.createdCharacters?.length ?? '—',
-  locations: split.data.createdLocations?.length ?? '—',
-  props: split.data.createdProps?.length ?? '—',
+  characters: countOf(split.data.createdCharacters),
+  locations: countOf(split.data.createdLocations),
+  props: countOf(split.data.createdProps),
 });
 
 const scenesRes = await api(`/api/storyboards/${scriptId}`);
@@ -356,16 +386,18 @@ for (const scene of scenes) {
   results.push(rec);
 }
 
-// ---------- 7. UI 核验：打开首个成功镜头的标签页并截图 ----------
+// ---------- 7. UI 核验：切到剧本分镜页并截图 ----------
 const firstOk = results.find((r) => r.videoUrl);
 if (!NO_UI && firstOk) {
   try {
-    await api('/__aivs__/ui/open-scene', 'POST', { sceneId: firstOk.sceneId });
-    await sleep(1500);
+    // 分镜工作台按 scriptId 加载；直接打开标签只在工作台已加载该分镜时有效，
+    // 因此用路由导航到独立分镜页，稳定拿到可视证据。
+    await api('/__aivs__/ui/navigate', 'POST', { hash: `#/storyboard?scriptId=${scriptId}` });
+    await sleep(3000);
     const shot = await screenshot('02-分镜成片');
     if (shot) screenshots.push(shot);
   } catch (err) {
-    log('打开分镜标签失败（不影响成片）:', err?.message || err);
+    log('分镜页截图失败（不影响成片）:', err?.message || err);
   }
 }
 
@@ -374,7 +406,7 @@ const okCount = results.filter((r) => r.videoUrl).length;
 console.log(JSON.stringify({
   ok: okCount > 0,
   api: BASE,
-  project: { name: PROJ_NAME, projectId },
+  project: { name: projectName, projectId },
   scriptId,
   scenes: results.map((r) => ({ sceneId: r.sceneId, index: r.index, hasFrame: !!r.frameUrl, hasVideo: !!r.videoUrl, error: r.error || undefined })),
   screenshots,
