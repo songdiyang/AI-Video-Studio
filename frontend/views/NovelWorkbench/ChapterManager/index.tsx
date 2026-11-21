@@ -3,7 +3,7 @@
  * 章节列表、章节元数据编辑、字数统计、AI 章节续写
  */
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Button, Input, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure, Chip, Progress } from '@heroui/react';
 import { Plus, Trash2, Edit2, GripVertical, FileText, BookOpen, Eye, MoreVertical, Copy, ArrowUp, ArrowDown, Wand2, Loader2, CheckCircle, XCircle } from 'lucide-react';
 import { NovelChapter } from '../../../types/projectTypes';
@@ -268,6 +268,38 @@ const ChapterManager: React.FC<ChapterManagerProps> = ({
       }
     );
   }, [recoverTasks]);
+
+  // 续写完成：把任务文本追加进章节并落库（本地工作流只回传文本，不写 novels.json）
+  const consumingRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    for (const chapter of chapters) {
+      const key = `chapter_${chapter.id}`;
+      const task = tasks[key];
+      if (!task || task.status !== 'completed') continue;
+      const text = String(task.result?.text || task.result?.content || '').trim();
+      if (!text) { clearTask(key); continue; }
+      if (consumingRef.current.has(chapter.id)) continue;
+
+      consumingRef.current.add(chapter.id);
+      const content = chapter.content ? `${chapter.content}\n\n${text}` : text;
+      const wordCount = content.replace(/\s/g, '').length;
+      onChaptersChange(chapters.map((c) => c.id === chapter.id
+        ? { ...c, content, word_count: wordCount, status: 'completed', updated_at: new Date().toISOString() }
+        : c));
+      void fetch(`/api/projects/${projectId}/novel/chapters/${chapter.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, word_count: wordCount, status: 'completed' }),
+      })
+        .catch((err) => console.error('[ChapterManager] 续写落库失败:', err))
+        .finally(() => {
+          consumingRef.current.delete(chapter.id);
+          clearTask(key);
+        });
+      // 每轮只消费一章，等状态落定后再处理下一个
+      break;
+    }
+  }, [tasks, chapters, projectId, onChaptersChange, clearTask]);
 
   // 排序后的章节
   const sortedChapters = [...chapters].sort((a, b) => a.chapter_number - b.chapter_number);

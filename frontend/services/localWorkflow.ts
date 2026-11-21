@@ -107,9 +107,11 @@ function genId(prefix: string): string {
 
 // ==================== 工作流分类 ====================
 
-type WfCategory = 'image' | 'video' | 'prompt' | 'unsupported';
+type WfCategory = 'image' | 'video' | 'prompt' | 'novel' | 'unsupported';
 
 const VIDEO_TYPES = new Set(['video_generation', 'scene_video', 'batch_scene_video_generation']);
+/** 小说续写：纯文本生成，结果写入 result_data.text（正文编辑器/章节管理器消费） */
+const NOVEL_TYPES = new Set(['novel_chapter_generation', 'novel_paragraph_generation']);
 const PROMPT_TYPES = new Set([
   'single_prompt_optimization',
   'single_image_prompt_optimization',
@@ -134,6 +136,7 @@ const IMAGE_TYPES = new Set([
 function classify(workflowType: string): WfCategory {
   const t = (workflowType || '').toLowerCase();
   if (PROMPT_TYPES.has(t)) return 'prompt';
+  if (NOVEL_TYPES.has(t)) return 'novel';
   if (VIDEO_TYPES.has(t)) return 'video';
   if (IMAGE_TYPES.has(t)) return 'image';
   // 兜底按关键字归类
@@ -146,6 +149,8 @@ function classify(workflowType: string): WfCategory {
 }
 
 const WORKFLOW_NAMES: Record<string, string> = {
+  novel_chapter_generation: '小说章节续写',
+  novel_paragraph_generation: '小说段落续写',
   frame_generation: '首尾帧生成',
   single_frame_generation: '单帧生成',
   sketch_frame_generation: '草图帧生成',
@@ -412,6 +417,41 @@ function jobKindForPrompt(workflowType: string): string {
   return '分镜描述';
 }
 
+// ==================== 小说续写 ====================
+
+const NOVEL_SYSTEM =
+  '你是中文小说写手。基于已有正文续写，保持人称、文风、人物性格与场景一致；' +
+  '只输出续写正文，不要标题、提纲、解释或 Markdown 代码围栏。';
+
+function buildNovelPrompt(params: any): string {
+  const existing = String(params?.existingContent || '').slice(-6000);
+  const title = String(params?.title || '').trim();
+  const num = params?.chapterNumber != null ? `第${params.chapterNumber}章` : '本章';
+  const target = Math.max(200, Math.min(800, Math.round(Number(params?.targetWords) || 400)));
+  return `${num}${title ? `《${title}》` : ''}\n已有正文（结尾部分，空表示从开篇写起）：\n${existing || '（空）'}\n\n请续写约 ${target} 字。`;
+}
+
+/** 小说续写（非 Tauri 本地进程路径）：结果写 result_data.text，供编辑器/章节管理器消费 */
+async function runNovelText(_job: LocalWorkflowJob, task: LocalWorkflowTask, params: any): Promise<void> {
+  const model = (await pickModel(params.modelName || params.textModel, 'TEXT')) || (await pickModel(undefined, 'MULTIMODAL'));
+  if (!model) throw new Error('未找到可用的文本模型，请在设置中配置');
+  task.model_name = model.model_name;
+  task.status = 'processing';
+  task.progress = 25;
+  const { content } = await chatText({
+    model,
+    temperature: 0.8,
+    messages: [
+      { role: 'system', content: NOVEL_SYSTEM },
+      { role: 'user', content: buildNovelPrompt(params) },
+    ],
+  });
+  const text = String(content || '').trim();
+  if (!text) throw new Error('模型未返回续写内容');
+  task.progress = 100;
+  task.result_data = { text, content: text };
+}
+
 /** 从可能含代码围栏/前后缀的模型输出中提取第一个 JSON 对象 */
 function extractJsonObject(text: string): any | null {
   if (!text) return null;
@@ -496,7 +536,10 @@ function dispatch(job: LocalWorkflowJob): void {
     return;
   }
 
-  const runner = category === 'image' ? runImage : category === 'video' ? runVideo : runPrompt;
+  const runner = category === 'image' ? runImage
+    : category === 'video' ? runVideo
+    : category === 'novel' ? runNovelText
+    : runPrompt;
   // 异步执行，不阻塞提交响应
   void (async () => {
     try {
@@ -602,6 +645,29 @@ async function buildQueuePlanAndMeta(workflowType: string, projectId: number, pa
       steps.push(lastStep);
     }
     plan = { kind: 'image', modelName: model.model_name, steps };
+  } else if (category === 'novel') {
+    const model = (await pickModel(p.textModel || p.modelName, 'TEXT')) || (await pickModel(undefined, 'MULTIMODAL'));
+    if (!model) throw new Error('未找到可用的文本模型，请在设置中配置');
+    const submit = buildChatHttpStep(
+      model,
+      [
+        { role: 'system', content: NOVEL_SYSTEM },
+        { role: 'user', content: buildNovelPrompt(p) },
+      ],
+      0.8,
+    );
+    plan = {
+      kind: 'prompt',
+      modelName: model.model_name,
+      steps: [{
+        submit,
+        extract: {
+          mode: 'text',
+          valuePaths: ['choices.0.message.content', 'output_text'],
+          aliases: ['text', 'content'],
+        },
+      }],
+    };
   } else if (category === 'prompt') {
     const model = (await pickModel(p.textModel, 'TEXT')) || (await pickModel(undefined, 'MULTIMODAL'));
     if (!model) throw new Error('未找到可用的文本模型，请在设置中配置');
