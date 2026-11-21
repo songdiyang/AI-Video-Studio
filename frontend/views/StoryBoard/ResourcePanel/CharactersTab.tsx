@@ -1,7 +1,17 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Character } from './types';
 import CharacterCard from './CharacterCard';
 import SimpleCharacterCard from './SimpleCharacterCard';
+
+/** 标签兼容逗号串与 JSON 数组两种历史存法 */
+function parseTags(value?: string): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.map((tag) => String(tag).trim()).filter(Boolean);
+  } catch { /* 逗号串 */ }
+  return value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+}
 
 interface CharactersTabProps {
   characters: string[];
@@ -31,15 +41,53 @@ const CharactersTab: React.FC<CharactersTabProps> = ({
   onDelete,
   onStoryboardStateChange,
 }) => {
+  // 角色级标签筛选：不同角色类型（主角/反派/动物…）可直接过滤
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const character of dbCharacters) for (const tag of parseTags(character.tags)) set.add(tag);
+    return [...set].sort((a, b) => a.localeCompare(b, 'zh'));
+  }, [dbCharacters]);
+  const effectiveFilter = tagFilter && allTags.includes(tagFilter) ? tagFilter : null;
+  const visibleCharacters = effectiveFilter
+    ? dbCharacters.filter((character) => parseTags(character.tags).includes(effectiveFilter))
+    : dbCharacters;
+
   return (
     <div className="space-y-1">
+      {allTags.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 pb-1">
+          <span className="shrink-0 text-[10px] text-(--text-muted)">标签</span>
+          <button
+            type="button"
+            onClick={() => setTagFilter(null)}
+            className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${!effectiveFilter
+              ? 'border-(--accent)/50 bg-(--accent)/10 text-(--accent)'
+              : 'border-(--border-color) text-(--text-secondary) hover:bg-(--bg-card-hover)'}`}
+          >
+            全部
+          </button>
+          {allTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => setTagFilter(effectiveFilter === tag ? null : tag)}
+              className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${effectiveFilter === tag
+                ? 'border-(--accent)/50 bg-(--accent)/10 text-(--accent)'
+                : 'border-(--border-color) text-(--text-secondary) hover:bg-(--bg-card-hover)'}`}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      )}
       {isLoadingCharacters ? (
         <div className="text-center py-12">
           <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mb-2"></div>
           <p className="text-sm text-(--text-secondary)">加载中...</p>
         </div>
-      ) : dbCharacters.length > 0 ? (
-        dbCharacters.map((char) => (
+      ) : visibleCharacters.length > 0 ? (
+        visibleCharacters.map((char) => (
           <CharacterCard
             key={char.id}
             character={char}
@@ -53,6 +101,10 @@ const CharactersTab: React.FC<CharactersTabProps> = ({
             onStoryboardStateChange={onStoryboardStateChange}
           />
         ))
+      ) : dbCharacters.length > 0 ? (
+        <div className="py-8 text-center text-xs text-(--text-muted)">
+          当前标签下暂无角色
+        </div>
       ) : characters.length > 0 ? (
         <>
           {characters.map((char, idx) => (

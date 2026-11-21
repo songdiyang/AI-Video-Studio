@@ -6,6 +6,7 @@ export function mapCharacterItems(items: any[]): Character[] {
   return (items || []).map((c: any) => ({
     id: c.id,
     name: c.name,
+    tags: c.tags,
     appearance: c.appearance,
     base_appearance: c.base_appearance,
     outfit_appearance: c.outfit_appearance,

@@ -47,6 +47,9 @@ const CharacterModal: React.FC<CharacterModalProps> = ({
   // 标签输入缓冲
   const [tagInput, setTagInput] = useState('');
 
+  /** 常用角色类型标签（与自由输入并存，便于统一分类） */
+  const SUGGESTED_CHARACTER_TAGS = ['主角', '配角', '反派', '群众', '动物', '女主', '男主', '群像'];
+
   // 当前标签数组（从 formData.tags 解析，保持以逗号分隔存储以兼容列表/筛选/搜索）
   const tagList = useMemo<string[]>(() => {
     const raw = (formData.tags ?? '') as string;
@@ -82,6 +85,12 @@ const CharacterModal: React.FC<CharacterModalProps> = ({
 
   const removeTag = (tag: string) => {
     commitTags(tagList.filter(t => t !== tag));
+  };
+
+  /** 角色类型快捷标签：点选即加入/移出，仍可在下方输入任意自定义标签 */
+  const toggleSuggestedTag = (tag: string) => {
+    if (tagList.includes(tag)) removeTag(tag);
+    else commitTags([...tagList, tag]);
   };
 
   const handleTagKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -226,6 +235,29 @@ const CharacterModal: React.FC<CharacterModalProps> = ({
                         标签
                         <span className="text-[10px] text-slate-500 font-normal ml-1">（方便管理和搜索分类）</span>
                       </label>
+
+                      {/* 角色类型快捷标签：不同角色类型一键打标，仍可自由输入 */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-slate-500">快捷标签</span>
+                        {SUGGESTED_CHARACTER_TAGS.map(tag => {
+                          const active = tagList.includes(tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => toggleSuggestedTag(tag)}
+                              className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                                active
+                                  ? 'border-blue-400/60 bg-blue-500/15 text-blue-300'
+                                  : 'border-slate-600/60 text-slate-400 hover:border-blue-400/40 hover:text-blue-300'
+                              }`}
+                              aria-pressed={active}
+                            >
+                              {active ? '✓ ' : ''}{tag}
+                            </button>
+                          );
+                        })}
+                      </div>
 
                       {/* 已生成标签区域 */}
                       {tagList.length > 0 ? (

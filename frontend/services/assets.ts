@@ -278,6 +278,13 @@ export interface CharacterState {
   accessories?: string;      // 配饰JSON
   body_elements?: string;    // 身体元素（纹身、疤痕、胎记等，白膜专用）
   held_props?: string;       // 手持道具描述（当前状态下角色手里拿着或身上携带的物品）
+  // 状态快捷参数（编辑器预设芯片写入，生成提示词时自动拼装）
+  expression?: string;       // 表情
+  pose?: string;             // 姿态 / 动作
+  lighting?: string;         // 光线
+  time_of_day?: string;      // 时间
+  weather?: string;          // 天气
+  prompt_extra?: string;     // 自定义补充描述
   use_reference_images?: boolean; // 是否使用参考图生成
   is_active?: boolean;       // 是否激活
   generation_prompt?: string;

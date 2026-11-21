@@ -49,6 +49,14 @@ const GENERATION_STATUS_TEXT: Record<string, string> = { idle: '未生成', pend
 /** 三视图键名与中文名：失败重试要能按视图补齐，而不是只能整套重做。 */
 const VIEW_KEYS = [['front', '正面'], ['side', '侧面'], ['back', '背面']] as const;
 type ViewKey = typeof VIEW_KEYS[number][0];
+/** 状态快捷参数：一键写入提示词组合，仍可自由补充 */
+const QUICK_PARAMS: Array<{ key: 'expression' | 'pose' | 'lighting' | 'time_of_day' | 'weather'; label: string; options: string[] }> = [
+  { key: 'expression', label: '表情', options: ['平静', '微笑', '大笑', '愤怒', '悲伤', '惊讶', '冷漠', '恐惧', '坚定'] },
+  { key: 'pose', label: '姿态', options: ['站立', '坐姿', '行走', '奔跑', '战斗', '回眸', '侧身', '俯身'] },
+  { key: 'lighting', label: '光线', options: ['顺光', '侧光', '逆光', '霓虹', '月光', '烛光', '柔光'] },
+  { key: 'time_of_day', label: '时间', options: ['清晨', '白天', '黄昏', '夜晚', '深夜'] },
+  { key: 'weather', label: '天气', options: ['晴', '阴', '雨', '雪', '雾'] },
+];
 const missingViews = (state: CharacterState): ViewKey[] => VIEW_KEYS.filter(([key]) => !String(state[`${key}_view_url`] || '').trim()).map(([key]) => key as ViewKey);
 /** 项目/角色身份固定，所有异步加载与生成只回写自己的会话。 */
 const CharacterStateEditor: React.FC<CharacterStateEditorProps> = props => <CharacterStateSession key={`${props.projectId ?? ''}:${props.characterId ?? ''}`} {...props} />;
@@ -91,6 +99,9 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   const [usageMode, setUsageMode] = useState('hold');
   const [analyzingVoice, setAnalyzingVoice] = useState(false);
   const voiceLock = useRef(false);
+  const [batchSelected, setBatchSelected] = useState<Set<number>>(new Set());
+  const [batchNotice, setBatchNotice] = useState('');
+  const [batchOpen, setBatchOpen] = useState(false);
 
   const makeDraft = (initial: ResourceData, creating = false) => {
     const session = new ResourceDraft(creating ? {} : normalizeState(initial), STATE_FIELDS, async (_patch, snapshot) => {
@@ -374,6 +385,39 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       }
     } finally { if (!started) finishGeneration(key); }
   };
+  /** 批量出图：白膜与生成中的状态不参与；按顺序逐个启动，避免一次打满并发 */
+  const canBatchState = (state: CharacterState) => !!state.id && !state.is_base_model
+    && state.generation_status !== 'generating' && !generationLocks.current.has(`state:${state.id}`);
+  const toggleBatch = (stateId: number) => setBatchSelected(prev => {
+    const next = new Set(prev);
+    if (next.has(stateId)) next.delete(stateId); else next.add(stateId);
+    return next;
+  });
+  const selectPendingBatch = () => {
+    const next = new Set<number>();
+    for (const state of statesRef.current) {
+      if (!canBatchState(state)) continue;
+      const complete = !!(state.front_view_url && state.side_view_url && state.back_view_url);
+      if (!complete || state.generation_status === 'failed') next.add(state.id!);
+    }
+    setBatchSelected(next);
+  };
+  const generateBatch = async () => runOperation(async () => {
+    if (!selected.image) throw new Error('请先在工程设置中选择图像生成模型');
+    if (!baseReady) throw new Error('请先生成白膜三视图，再批量生成状态图');
+    const ids = [...batchSelected].filter(stateId => {
+      const state = statesRef.current.find(item => item.id === stateId);
+      return state ? canBatchState(state) : false;
+    });
+    if (!ids.length) throw new Error('没有可生成的状态（白膜与生成中的状态不参与批量）');
+    for (let index = 0; index < ids.length; index += 1) {
+      setBatchNotice(`启动中 ${index + 1}/${ids.length}`);
+      await generateViews(ids[index]);
+    }
+    setBatchNotice('');
+    setBatchSelected(new Set());
+    showToast(`已启动 ${ids.length} 个状态的三视图生成，进度见各状态卡片`, 'success');
+  });
   const generateCostume = async (costumeId: number) => {
     const key = `costume:${costumeId}`;
     if (generationLocks.current.has(key) || disabled) return;
@@ -514,6 +558,48 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
         <Select size="sm" variant="flat" labelPlacement="outside" classNames={ASSET_SELECT_CLASS_NAMES} label="年龄阶段" selectedKeys={data.age_stage ? [data.age_stage] : []} isDisabled={disabled} onSelectionChange={keys => draft.edit({ age_stage: Array.from(keys)[0] || '' })}>
           {AGE_STAGES.map(age => <SelectItem key={age} textValue={age}>{age}</SelectItem>)}</Select>
         {editField('hairstyle', '发型')}{editField('accessories', '配饰')}{editField('held_props', '手持道具描述')}
+        <div className="content-editor-full-width space-y-2 rounded-lg border border-(--border-color) px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <h5 className="text-xs font-medium">快捷参数（自动拼入状态提示词）</h5>
+            <span className="text-[10px] text-(--text-muted)">再点一次取消</span>
+          </div>
+          {QUICK_PARAMS.map(group => (
+            <div key={group.key} className="flex flex-wrap items-center gap-1.5">
+              <span className="w-8 shrink-0 text-[11px] text-(--text-muted)">{group.label}</span>
+              {group.options.map(option => {
+                const active = String(data[group.key] || '') === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active}
+                    onClick={() => draft.edit({ [group.key]: active ? '' : option })}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                      active
+                        ? 'border-(--accent)/60 bg-(--accent)/10 text-(--accent)'
+                        : 'border-(--border-color) text-(--text-secondary) hover:bg-(--bg-card-hover)'
+                    } ${disabled ? 'opacity-50' : ''}`}
+                  >
+                    {option}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+          <Textarea
+            size="sm"
+            variant="flat"
+            labelPlacement="outside"
+            classNames={ASSET_FIELD_CLASS_NAMES}
+            label="自定义补充（提示词）"
+            minRows={2}
+            isDisabled={disabled}
+            placeholder="例如：右肩披着破旧斗篷，手持油灯，眼神警惕"
+            value={data.prompt_extra || ''}
+            onValueChange={value => draft.edit({ prompt_extra: value })}
+          />
+        </div>
         <div className="content-editor-full-width space-y-2"><h5 className="text-xs">已叠加道具</h5><div className="flex flex-wrap gap-2">
           {current.equipped_props?.map(prop => <Chip key={prop.prop_id} size="sm" onClose={disabled ? undefined : () => { void unequipProp(current.id, prop.prop_id); }}
             onClick={() => { if (prop.image_url) openPreview([{ src: prop.image_url, alt: prop.name }], 0); }}>{prop.name}</Chip>)}
@@ -696,6 +782,11 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
             <Plus size={14} />
           </Button>
         </Tooltip>
+        <Tooltip content="批量生成状态图" placement="bottom">
+          <Button size="sm" variant="light" isIconOnly aria-label="批量生成状态图" isDisabled={disabled || !baseReady || operationBusy} onPress={() => setBatchOpen(true)}>
+            <Wand2 size={14} />
+          </Button>
+        </Tooltip>
         <Tooltip content="刷新状态" placement="bottom">
           <Button size="sm" variant="light" isIconOnly aria-label="刷新状态" isLoading={loading} onPress={() => { void loadStates(); }}>
             <RefreshCw size={14} />
@@ -726,9 +817,30 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     </> : <>
       <div className="flex flex-wrap gap-2">{(['all', ...STATE_CATEGORIES.map(item => item.key)] as const).map(category => <Button key={category} size="sm" variant={activeCategory === category ? 'solid' : 'flat'}
         onPress={() => setActiveCategory(category)}>{category === 'all' ? '全部' : STATE_CATEGORIES.find(item => item.key === category)?.label} ({states.filter(item => category === 'all' || categories(item.state_category).includes(category)).length})</Button>)}</div>
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-(--border-color) bg-(--bg-card)/40 px-2.5 py-2">
+        <span className="text-[11px] font-medium">批量生成状态图</span>
+        <Button size="sm" variant="flat" isDisabled={disabled || operationBusy} onPress={selectPendingBatch}>全选待生成</Button>
+        <Button size="sm" variant="light" isDisabled={disabled || operationBusy || !batchSelected.size} onPress={() => setBatchSelected(new Set())}>清空</Button>
+        <Button size="sm" color="primary" isDisabled={disabled || operationBusy || generationBusy || !batchSelected.size || !selected.image || !baseReady} onPress={() => { void generateBatch(); }}>
+          {batchSelected.size ? `批量生成所选（${batchSelected.size}）` : '批量生成'}
+        </Button>
+        {batchNotice && <span className="text-[11px] text-(--accent)">{batchNotice}</span>}
+        {!baseReady && <span className="text-[11px] text-amber-400/80">需先完成白膜三视图</span>}
+        {baseReady && batchSelected.size > 0 && <span className="text-[10px] text-(--text-muted)">白膜与生成中的状态不参与批量</span>}
+      </div>
       {filtered.map(state => <section key={state.id} className="rounded-xl p-3 border border-(--border-color) bg-(--bg-elevated) space-y-2">
-        <button type="button" className="w-full text-left text-sm font-medium" onClick={() => setExpanded(prev => { const next = new Set(prev); if (next.has(state.id)) next.delete(state.id); else next.add(state.id); return next; })}>
-          {state.is_base_model ? '★ 白膜 · ' : ''}{state.name}{state.is_active ? ' · 当前状态' : ''}</button>
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+            checked={batchSelected.has(state.id)}
+            disabled={disabled || !canBatchState(state)}
+            onChange={() => toggleBatch(state.id)}
+            aria-label={`选择「${state.name}」参与批量生成`}
+          />
+          <button type="button" className="min-w-0 flex-1 text-left text-sm font-medium" onClick={() => setExpanded(prev => { const next = new Set(prev); if (next.has(state.id)) next.delete(state.id); else next.add(state.id); return next; })}>
+            {state.is_base_model ? '★ 白膜 · ' : ''}{state.name}{state.is_active ? ' · 当前状态' : ''}</button>
+        </div>
         {stateOperations(state)}
         {expanded.has(state.id) && <>{preview(state)}<p className="text-xs whitespace-pre-wrap">{[state.description, state.age_stage, state.costume_outfit_prompt || state.outfit, state.hairstyle, state.accessories, state.body_elements].filter(Boolean).join('；')}</p>
           <div className="flex flex-wrap gap-2">{tags(state.tags).map((tag, i) => <Chip size="sm" key={`${tag}:${i}`}>{tag}</Chip>)}</div></>}
@@ -741,6 +853,46 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
         </ModalContent>
       </Modal>
     </>}
+    <Modal isOpen={batchOpen} onOpenChange={setBatchOpen} size="md"><ModalContent>
+      <ModalHeader>批量生成状态图</ModalHeader>
+      <ModalBody className="space-y-3">
+        <p className="text-xs text-(--text-muted)">白膜与生成中的状态不参与；勾选后按顺序启动，进度可在状态列表查看。</p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="flat" isDisabled={operationBusy} onPress={selectPendingBatch}>全选待生成</Button>
+          <Button size="sm" variant="light" isDisabled={operationBusy || !batchSelected.size} onPress={() => setBatchSelected(new Set())}>清空</Button>
+        </div>
+        <div className="max-h-64 space-y-0.5 overflow-auto rounded-lg border border-(--border-color) p-1.5">
+          {states.filter(state => !state.is_base_model).map(state => (
+            <label key={state.id} className="flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-(--bg-card-hover)">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+                checked={batchSelected.has(state.id)}
+                disabled={disabled || !canBatchState(state)}
+                onChange={() => toggleBatch(state.id)}
+              />
+              <span className="min-w-0 flex-1 truncate">{state.name}</span>
+              <span className="text-[10px] text-(--text-muted)">
+                {state.generation_status === 'completed' ? '已生成'
+                  : state.generation_status === 'failed' ? '失败'
+                    : state.generation_status === 'generating' ? '生成中' : '待生成'}
+              </span>
+            </label>
+          ))}
+          {states.filter(state => !state.is_base_model).length === 0 && (
+            <p className="px-2 py-2 text-xs text-(--text-muted)">暂无派生状态，请先基于白膜新建。</p>
+          )}
+        </div>
+        {batchNotice && <p className="text-[11px] text-(--accent)">{batchNotice}</p>}
+        {!baseReady && <p className="text-[11px] text-amber-400/80">需先完成白膜三视图</p>}
+      </ModalBody>
+      <ModalFooter>
+        <Button variant="light" onPress={() => setBatchOpen(false)}>关闭</Button>
+        <Button color="primary" isDisabled={operationBusy || generationBusy || !batchSelected.size || !selected.image || !baseReady} onPress={() => { void generateBatch(); }}>
+          批量生成所选（{batchSelected.size}）
+        </Button>
+      </ModalFooter>
+    </ModalContent></Modal>
     <Modal isOpen={equipOpen} onOpenChange={setEquipOpen} size="md"><ModalContent>
       <ModalHeader>叠加道具 · {states.find(state => state.id === equipStateId)?.name}</ModalHeader><ModalBody className="space-y-3">
         {!projectProps.length && <p className="text-xs">当前项目没有可用道具，请先在资源管理中创建。</p>}

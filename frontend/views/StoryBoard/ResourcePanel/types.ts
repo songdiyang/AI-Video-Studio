@@ -1,6 +1,8 @@
 export interface Character {
   id: number;
   name: string;
+  /** 标签（逗号分隔或 JSON 数组字符串），用于角色分类与筛选 */
+  tags?: string;
   appearance?: string;
   base_appearance?: string;  // 白膜体貌描述（不含服装的身体特征）
   outfit_appearance?: string;  // 服装外貌描述（服装、配饰等可更换装饰）

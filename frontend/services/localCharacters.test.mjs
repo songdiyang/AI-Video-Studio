@@ -203,3 +203,19 @@ test('没有本地工程时返回 400，绝不静默丢弃请求', async () => {
   assert.equal(res.status, 400);
   assert.match((await res.json()).message, /未打开本地工程/);
 });
+
+test('状态快捷参数（表情/姿态/光线/时间/天气/补充）都会进入三视图提示词', () => {
+  const prompts = mod.buildStatePrompts(
+    { base_appearance: '七十岁老人' },
+    {
+      appearance: '', outfit: '灰色长衫',
+      expression: '平静', pose: '站立', lighting: '霓虹',
+      time_of_day: '深夜', weather: '雨', prompt_extra: '手持油灯',
+    },
+  );
+  for (const view of ['front', 'side', 'back']) {
+    for (const keyword of ['平静', '站立', '霓虹', '深夜', '雨', '手持油灯']) {
+      assert.ok(prompts[view].includes(keyword), `${view} 提示词缺少「${keyword}」`);
+    }
+  }
+});

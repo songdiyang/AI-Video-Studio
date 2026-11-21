@@ -4,6 +4,16 @@ import { Trash2, ChevronDown, Check, Film, Edit2, Loader2, Shirt } from 'lucide-
 import { Character, CharacterState } from './types';
 import { fetchCharacterStates } from '../../../services/assets';
 
+/** 角色标签兼容逗号串与 JSON 数组两种历史存法 */
+function parseCharacterTags(value?: string): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.map((tag) => String(tag).trim()).filter(Boolean);
+  } catch { /* 逗号串 */ }
+  return value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+}
+
 interface ContextMenuState {
   x: number;
   y: number;
@@ -58,6 +68,9 @@ const CharacterCard: React.FC<CharacterCardProps> = ({
   const displayStateName = storyboardState?.stateName ?? character.active_state_name;
   const sceneCount = scenes?.filter(s => s.characters?.includes(character.name)).length || 0;
   const appearanceSummary = character.base_appearance || character.appearance;
+  const characterTags = parseCharacterTags(character.tags);
+  const visibleTags = characterTags.slice(0, 3);
+  const hiddenTagCount = Math.max(0, characterTags.length - visibleTags.length);
 
   // 状态选择下拉
   const [isStateDropdownOpen, setIsStateDropdownOpen] = useState(false);
@@ -244,6 +257,19 @@ const CharacterCard: React.FC<CharacterCardProps> = ({
         {/* 行 2：一行体貌摘要（无则整行省略） */}
         {appearanceSummary && (
           <p className="mt-0.5 truncate text-[11px] leading-4 text-(--text-secondary)">{appearanceSummary}</p>
+        )}
+        {/* 行 3：角色标签（快捷分类在资源面板直接可见） */}
+        {visibleTags.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {visibleTags.map((tag) => (
+              <span key={tag} className="rounded bg-(--bg-input) px-1 py-0 text-[9px] leading-4 text-(--text-muted)">
+                {tag}
+              </span>
+            ))}
+            {hiddenTagCount > 0 && (
+              <span className="text-[9px] text-(--text-muted)">+{hiddenTagCount}</span>
+            )}
+          </div>
         )}
       </CardBody>
 

@@ -97,11 +97,21 @@ export function buildStatePrompts(ch: any, state: any): { front: string; side: s
   const performance = String(state.personality || '').trim();
   const extras = [state.hairstyle, state.age_stage, state.body_elements, state.accessories, state.held_props]
     .map((v) => String(v || '').trim()).filter(Boolean).join('，');
+  // 快捷参数（表情/姿态/光线/时间/天气）与自由补充都直接进入提示词
+  const quick = [
+    state.expression ? `表情：${String(state.expression).trim()}` : '',
+    state.pose ? `姿态：${String(state.pose).trim()}` : '',
+    state.lighting ? `光线：${String(state.lighting).trim()}` : '',
+    state.time_of_day ? `时间：${String(state.time_of_day).trim()}` : '',
+    state.weather ? `天气：${String(state.weather).trim()}` : '',
+    state.prompt_extra ? `补充：${String(state.prompt_extra).trim()}` : '',
+  ].filter(Boolean).join('，');
   const parts = [
     identity ? `角色长相与体型以白膜为基准：${identity}` : '角色长相与体型与白膜参考保持一致',
     performance ? `性格与表演方向：${performance}` : '',
     outfit ? `身着：${outfit}` : '',
     extras ? `状态特征：${extras}` : '',
+    quick ? `状态参数：${quick}` : '',
     state.description ? `情境：${state.description}` : '',
   ].filter(Boolean);
   const core = parts.join('，');

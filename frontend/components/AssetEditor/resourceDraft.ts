@@ -14,7 +14,9 @@ export const ASSET_FIELDS: Record<string, readonly string[]> = {
   script: ['name', 'content'],
 };
 export const STATE_FIELDS = ['name', 'description', 'appearance', 'personality', 'outfit', 'age_stage', 'hairstyle',
-  'accessories', 'body_elements', 'held_props', 'state_category', 'tags', 'costume_id', 'voice_config'] as const;
+  'accessories', 'body_elements', 'held_props', 'state_category', 'tags', 'costume_id', 'voice_config',
+  // 状态快捷参数：由编辑器预设芯片写入，后端拼装进状态提示词
+  'expression', 'pose', 'lighting', 'time_of_day', 'weather', 'prompt_extra'] as const;
 const ALIASES: Record<string, Record<string, string>> = {
   environment: { timeOfDay: 'time_of_day', terrainType: 'terrain_type' },
   building: { interiorExterior: 'interior_exterior', structureType: 'structure_type' },
