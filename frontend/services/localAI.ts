@@ -580,7 +580,11 @@ function assetUrlToPath(src: string): string | null {
 
 /** 本地图片转 data URL：Tauri 下直读文件（绕开 CSP/CORS），浏览器下回退 fetch */
 async function localImageToDataUrl(src: string): Promise<string> {
-  const label = decodeURIComponent((src.split(/[?#]/)[0].split('/').pop() || src).slice(0, 60));
+  // 先解码再截断：对编码后的路径先 slice 可能把 %XX 切成半截，decodeURIComponent 会抛 URI malformed
+  const rawLabel = src.split(/[?#]/)[0].split('/').pop() || src;
+  let label = rawLabel;
+  try { label = decodeURIComponent(rawLabel); } catch { /* 非法转义按原文展示，不阻断读图 */ }
+  label = label.slice(0, 60);
   if (isTauri()) {
     const path = assetUrlToPath(src);
     if (path) {
