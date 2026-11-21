@@ -40,7 +40,7 @@ const check = (name, cond, extra = '') => {
 const tools = await client.listTools();
 check('tools/list 暴露齐全', tools.tools.length >= 15, `got ${tools.tools.length}`);
 const names = tools.tools.map((t) => t.name);
-for (const required of ['list_projects', 'project_summary', 'list_scenes', 'update_scene', 'delete_scene', 'create_character', 'create_snapshot', 'list_snapshots']) {
+for (const required of ['list_projects', 'project_summary', 'call_api', 'list_scenes', 'update_scene', 'delete_scene', 'create_character', 'create_snapshot', 'list_snapshots']) {
   check(`工具存在：${required}`, names.includes(required));
 }
 

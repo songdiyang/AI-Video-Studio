@@ -47,6 +47,36 @@ export function defaultProjectsRoot() {
   return candidates.find((p) => existsSync(p)) || candidates[0];
 }
 
+/**
+ * 桌面应用「开发者 API」发现文件路径。
+ * 应用启动时在 <app_data>/AI-Video-Studio/dev_api.json 写入回环端口与本次随机 token。
+ */
+export function devApiDiscoveryPath() {
+  if (process.env.AIVS_DEV_API_FILE) return process.env.AIVS_DEV_API_FILE;
+  const env = process.env;
+  let base;
+  if (process.platform === 'win32') base = env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  else if (process.platform === 'darwin') base = join(homedir(), 'Library', 'Application Support');
+  else base = env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
+  return join(base, 'AI-Video-Studio', 'dev_api.json');
+}
+
+/** 读取开发者 API 发现文件；应用未启动时抛出可操作错误 */
+export function readDevApiInfo() {
+  const file = devApiDiscoveryPath();
+  if (!existsSync(file)) {
+    throw new Error(`开发者 API 未启用：找不到 ${file}（请先启动 AI Video Studio 桌面端）`);
+  }
+  let info;
+  try {
+    info = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new Error(`开发者 API 发现文件损坏：${file}（${e.message}）`);
+  }
+  if (!info?.port || !info?.token) throw new Error(`发现文件缺少 port/token：${file}`);
+  return { ...info, file };
+}
+
 /** 工程目录校验：必须是含 project.json 的目录；返回规范绝对路径 */
 export function assertProjectDir(projectPath) {
   if (!projectPath || typeof projectPath !== 'string') throw new Error('缺少 projectPath');

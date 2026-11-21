@@ -1,5 +1,6 @@
 // 模块声明
 mod commands;
+mod dev_api;
 mod media_export;
 mod night_light;
 mod package;
@@ -78,6 +79,10 @@ pub fn run() {
       app.manage(Arc::clone(&queue));
       queue.load_and_resume();
 
+      // 开发者 API 桥：本机回环 HTTP → 前端本地路由（全部 /api 能力可脱离 UI 调用）
+      app.manage(dev_api::create_state());
+      dev_api::spawn(app.handle().clone());
+
       // 夜间模式监听：主题选“跟随夜间模式”时，前端根据事件切换深/浅色
       night_light::spawn_watcher(app.handle().clone());
 
@@ -149,6 +154,10 @@ pub fn run() {
       // AI 厂商代理（规避 CORS）与可灵签名
       ai_proxy,
       kling_sign_jwt,
+
+      // 开发者 API 桥（前端注册监听后置 ready；前端回执 HTTP 响应）
+      dev_api::bridge_ready,
+      dev_api::bridge_respond,
 
       // Rust 托管任务队列（提交/查询/列表/取消/续跑/消费）
       queue::queue_submit,

@@ -36,6 +36,7 @@ import { routeMisc } from './localMisc';
 import { routeRest } from './localRest';
 import { routeResourceLibrary } from './localResourceLibrary';
 import { routeLocalMail } from './localMail';
+import { handleDevRoutes } from './devApiRoutes';
 import { toErrorMessage } from '../utils/errorMessage';
 
 // ==================== 本地数据模型 ====================
@@ -763,9 +764,12 @@ async function buildRequestBody(bodyLike: any): Promise<any> {
 }
 
 /** 路由到本地实现；未命中返回中性空形状（不再向用户报「离线」错误）。 */
-async function routeToResponse(rawUrl: string, method: string, body: any): Promise<Response> {
+export async function routeToResponse(rawUrl: string, method: string, body: any): Promise<Response> {
   const parsed = new URL(rawUrl, 'http://offline.local');
   try {
+    // 开发者 API 桥的扩展路由（工程生命周期等），与 /api 共用同一执行层
+    const devRes = await handleDevRoutes(parsed, method, body);
+    if (devRes) return devRes;
     const res = await route(parsed, method, body);
     if (res) return res;
     console.warn('[localRouter] 未处理的本地请求，返回空响应：', method, parsed.pathname);

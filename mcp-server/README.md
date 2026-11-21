@@ -56,6 +56,7 @@ npm install -g ./aivs-mcp-1.0.0.tgz
 | --- | --- | --- |
 | `list_projects` | 列出本地工程（可传 root） | 否 |
 | `project_summary` | 清单 + 剧本/分镜/角色/道具/影棚/快照数量 | 否 |
+| `call_api` | 调用桌面应用开发者接口（需应用在线，自动带本机 token） | 视具体接口 |
 | `update_project_meta` | 改工程名/描述 | 否 |
 | `list_scenes` / `read_scene` | 分镜列表（分页）/ 单条完整记录 | 否 |
 | `create_scene` | 末尾新建分镜（描述、时长） | 否 |
@@ -77,6 +78,32 @@ npm install -g ./aivs-mcp-1.0.0.tgz
 > 「看看《悲伤后遗症》第 1 个分镜」→ `project_summary` → `read_scene`
 > 「把第 2 分区描述改成雨夜霓虹，并补两句台词」→ `update_scene` + `update_scene_dialogues`
 > 「删掉第 5 个分镜」→ `delete_scene`（confirm=true，自动快照）
+> 「用应用给这个工程生成一集剧本并拆分分镜」→ `call_api` POST `/api/scripts/generate` → `call_api` POST `/api/storyboards/auto-generate/{scriptId}`
+
+## 开发者 API（桌面应用在线时）
+
+桌面端启动时会在 `<app_data>/AI-Video-Studio/dev_api.json`（Windows 为
+`%LOCALAPPDATA%\AI-Video-Studio\dev_api.json`）写入本机回环端口与本次随机 token。
+任意 `HTTP /api/*`、`/__aivs__/*` 请求都会被转发到 WebView 内的本地路由执行——
+与 UI 完全同一套实现，因此**剧本生成、智能拆分、角色/影棚/道具出图、出帧、出视频、任务轮询
+都可以脱离 UI 调用**，且密钥不出应用。
+
+```bash
+# 读取 dev_api.json 拿到 port 与 token 后：
+curl http://127.0.0.1:<port>/__aivs__/health
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:<port>/__aivs__/capabilities
+curl -X POST -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"name":"新工程","projectType":"comic_drama"}' http://127.0.0.1:<port>/__aivs__/projects
+```
+
+- 只绑定 `127.0.0.1`；token 每次启动轮换；仅放行 `/api/*` 与 `/__aivs__/*`
+- 异步生成接口返回 `jobId`，用 `GET /api/workflows/{jobId}` 轮询；剧本/拆分为同步接口，可能耗时 1–3 分钟
+- 工程生命周期：`GET/POST /__aivs__/projects`、`POST /__aivs__/projects/open`、`GET /__aivs__/project/active`
+- UI 自动化（Windows/WebView2）：`POST /__aivs__/ui/click {x,y}` 模拟可信鼠标点击；
+  `POST /__aivs__/ui/screenshot`（或 GET）截取视口，落盘 `<app_data>/AI-Video-Studio/dev_shots/`，
+  传 `{"inline":true}` 时附带 base64；截图保留最近 60 张
+- 视频合成/导出目前仍是应用内 UI 动作，暂未纳入开发者 API
+- MCP 客户端直接用 `call_api` 工具即可，无需自己读发现文件
 
 ## 安全模型
 
@@ -85,8 +112,9 @@ npm install -g ./aivs-mcp-1.0.0.tgz
 2. **可写面收敛**：每个工具只接受白名单字段；未知字段直接报错而不是静默丢弃。
 3. **路径校验**：任何文件操作被限制在工程目录内，`../` 越界直接拒绝。
 4. **不碰素材**：`media/` 只作为既有引用出现，MCP 不会写/删素材文件。
-5. **UI 生成动作不外放**：白膜、出图、出视频、自动拆镜等依赖应用内 UI 状态与付费
-   模型的流程仍由应用内智能体执行；MCP 负责结构化数据与快照。
+5. **生成动作按需外放**：本服务的直读写工具始终不触发付费生成；桌面应用在线时，
+   `call_api` 会把请求转发到应用内的开发者 API（复用与 UI 相同的门禁与本地路由），
+   可触发剧本生成、拆分、出图、出视频等；密钥不出应用。
 
 ## 并发注意
 

@@ -28,6 +28,7 @@ import {
   readCollection,
   readDoc,
   readManifest,
+  readDevApiInfo,
   cleanDialogues,
   findById,
   writeCollection,
@@ -46,7 +47,8 @@ const server = new McpServer(
     instructions:
       'AI Video Studio 本地工程读写服务。先 list_projects 找工程，再 project_summary 看结构；'
       + '删除分镜/角色需 confirm=true，系统会先自动打工程快照（保留最近 10 份）。'
-      + '桌面应用打开同一工程时避免同时编辑，应用后写可能覆盖外部结果（快照可回退）。',
+      + '桌面应用打开同一工程时避免同时编辑，应用后写可能覆盖外部结果（快照可回退）。'
+      + '桌面应用在线时用 call_api 可触发剧本生成/分镜拆分/出图/出视频等付费生成能力（自动读取本机端口与 token）。',
   },
 );
 
@@ -71,6 +73,46 @@ server.tool('list_projects', '列出本地工程（默认扫描 文档/AI-Video-
 server.tool('project_summary', '读取工程清单与各集合数量（剧本/分镜/角色/道具/影棚/快照）', {
   projectPath: projectPathArg,
 }, wrap(({ projectPath }) => projectSummary(projectPath)));
+
+server.tool(
+  'call_api',
+  '调用桌面应用的开发者接口（需应用在线）。path 仅支持 /api/* 与 /__aivs__/*；'
+  + 'GET 可用 /__aivs__/capabilities 查看全部能力；生成类接口返回 jobId 后用 GET /api/workflows/{jobId} 轮询。',
+  {
+    method: z.enum(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']).optional().describe('默认 GET'),
+    path: z.string().min(1).describe('例：/__aivs__/project/active 或 /api/storyboards/project/2611584448/standalone?episode=1'),
+    body: z.any().optional().describe('JSON 请求体（GET 可省略）'),
+    timeoutMs: z.number().int().min(1000).max(900000).optional().describe('超时毫秒，默认 180000'),
+  },
+  wrap(async ({ method = 'GET', path, body, timeoutMs = 180000 }) => {
+    if (!path.startsWith('/api/') && !path.startsWith('/__aivs__/')) {
+      throw new Error('path 仅支持 /api/* 与 /__aivs__/*');
+    }
+    const info = readDevApiInfo();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`http://127.0.0.1:${info.port}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${info.token}`,
+        },
+        body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch { data = text.slice(0, 4000); }
+      return { ok: res.ok, status: res.status, data };
+    } catch (e) {
+      if (e?.name === 'AbortError') throw new Error(`开发者接口超时（${timeoutMs}ms）：${path}`);
+      throw new Error(`开发者接口不可用：${e?.message || e}（应用是否已启动？发现文件：${info.file}）`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }),
+);
 
 server.tool('update_project_meta', '更新工程名称/描述（可空字符串表示清空描述）', {
   projectPath: projectPathArg,

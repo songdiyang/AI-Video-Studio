@@ -49,3 +49,5 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 winreg = "0.52"
 # API 密钥 DPAPI 加密（CryptProtectData/CryptUnprotectData，按当前用户绑定）
 windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+# 开发者 API 的 UI 自动化：经 WebView2 CDP 注入可信鼠标事件与页面截图
+webview2-com = "0.38"

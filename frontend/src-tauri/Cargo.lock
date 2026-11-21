@@ -90,6 +90,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "uuid",
+ "webview2-com",
  "windows",
  "winreg 0.52.0",
  "zip 0.6.6",
