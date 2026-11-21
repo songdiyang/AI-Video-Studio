@@ -478,14 +478,14 @@ impl Queue {
     let headers = resolve_headers(&step.headers).await?;
     let method = reqwest::Method::from_bytes(step.method.as_bytes())
       .map_err(|e| format!("无效请求方法: {}", e))?;
-    let mut builder = self.client.request(method, &step.url);
-    for (k, v) in &headers {
-      builder = builder.header(k.as_str(), v.as_str());
-    }
-    if let Some(body) = &step.body {
-      builder = builder.body(body.clone());
-    }
-    let resp = builder.send().await.map_err(|e| format!("请求厂商失败: {}", e))?;
+    let resp = crate::commands::send_vendor_request(
+      &self.client,
+      method,
+      &step.url,
+      &headers,
+      &step.body,
+    )
+    .await?;
     let status = resp.status().as_u16();
     let body = resp.text().await.map_err(|e| format!("读取厂商响应失败: {}", e))?;
     Ok((status, body))

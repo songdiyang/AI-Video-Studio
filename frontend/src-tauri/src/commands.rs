@@ -443,6 +443,66 @@ pub struct AiProxyResponse {
     pub body: String,
 }
 
+/// 展开 reqwest 错误链（含底层 cause），便于定位 DNS/TLS/代理问题
+pub(crate) fn describe_reqwest_error(e: &reqwest::Error) -> String {
+    let mut out = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        out.push_str("；原因: ");
+        out.push_str(&s.to_string());
+        source = s.source();
+    }
+    out
+}
+
+/// 发送厂商请求：优先默认通道（可能走系统代理），失败后自动直连重试一次。
+/// 背景：IDE/沙箱注入的代理端口会轮换或失效，导致已启动的应用突然无法出网；
+/// 直连回退可恢复请求，同时保留代理环境（公司网络）下的可用性。
+pub(crate) async fn send_vendor_request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    headers: &std::collections::HashMap<String, String>,
+    body: &Option<String>,
+) -> Result<reqwest::Response, String> {
+    async fn once(
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        url: &str,
+        headers: &std::collections::HashMap<String, String>,
+        body: &Option<String>,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let mut builder = client.request(method, url);
+        for (k, v) in headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        if let Some(b) = body {
+            builder = builder.body(b.clone());
+        }
+        builder.send().await
+    }
+
+    match once(client, method.clone(), url, headers, body).await {
+        Ok(resp) => Ok(resp),
+        Err(first) => {
+            let first_msg = describe_reqwest_error(&first);
+            log::warn!("[ai_proxy] 默认通道失败，回退直连重试: {}", first_msg);
+            let direct = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(180))
+                .no_proxy()
+                .build()
+                .map_err(|e| format!("创建直连客户端失败: {}", e))?;
+            once(&direct, method, url, headers, body).await.map_err(|e| {
+                format!(
+                    "请求失败（代理与直连均失败）：{}；直连错误: {}",
+                    first_msg,
+                    describe_reqwest_error(&e)
+                )
+            })
+        }
+    }
+}
+
 /// 用 reqwest 转发对厂商的 HTTP 调用，返回 { status, body }。
 #[tauri::command]
 pub async fn ai_proxy(req: AiProxyRequest) -> Result<AiProxyResponse, String> {
@@ -452,17 +512,7 @@ pub async fn ai_proxy(req: AiProxyRequest) -> Result<AiProxyResponse, String> {
         .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
     let method = reqwest::Method::from_bytes(req.method.to_uppercase().as_bytes())
         .map_err(|e| format!("无效请求方法: {}", e))?;
-    let mut builder = client.request(method, &req.url);
-    for (k, v) in &req.headers {
-        builder = builder.header(k.as_str(), v.as_str());
-    }
-    if let Some(body) = &req.body {
-        builder = builder.body(body.clone());
-    }
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| format!("请求厂商失败: {}", e))?;
+    let resp = send_vendor_request(&client, method, &req.url, &req.headers, &req.body).await?;
     let status = resp.status().as_u16();
     let body = resp
         .text()
@@ -638,11 +688,27 @@ async fn download_http_bytes(url: &str) -> Result<(Vec<u8>, Option<String>), Str
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|e| format!("创建下载客户端失败: {}", e))?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("下载失败: {}", e))?;
+    // 与厂商请求同一套通道策略：默认（可能走代理）失败后回退直连，
+    // 否则代理端口失效时会出现「图已生成、成品却下载不下来」。
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(first) => {
+            let first_msg = describe_reqwest_error(&first);
+            log::warn!("[download] 默认通道失败，回退直连重试: {}", first_msg);
+            let direct = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(180))
+                .no_proxy()
+                .build()
+                .map_err(|e| format!("创建直连下载客户端失败: {}", e))?;
+            direct.get(url).send().await.map_err(|e| {
+                format!(
+                    "下载失败（代理与直连均失败）：{}；直连错误: {}",
+                    first_msg,
+                    describe_reqwest_error(&e)
+                )
+            })?
+        }
+    };
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("下载失败 HTTP {}", status.as_u16()));
