@@ -10,6 +10,7 @@
 import { readDoc, writeDoc } from './localStore';
 import { loadRestDoc, resolvePath, jsonResponse } from './localAssetShared';
 import { migrateScenesToStudios } from './localStudios';
+import { deriveCharacterReadinessFields } from './sceneReadiness';
 import type { ResourceCategoryConfig, ResourceTypeKey } from '../types/resourceLibrary';
 
 const RESOURCE_TYPES: ResourceTypeKey[] = [
@@ -114,10 +115,14 @@ export async function routeResourceLibrary(
       loadCategories(path),
     ]);
 
+    // 角色聚合状态字段（states_count / active_state_name / 白膜就绪）在云端由后端联表产出；
+    // 本地必须在聚合接口补齐，否则资源面板角色卡不显示状态入口，分镜里无法选状态。
+    const characterRows = await deriveCharacterReadinessFields(path, characters.items);
+
     return jsonResponse({
       success: true,
       resources: {
-        characters: characters.items,
+        characters: characterRows,
         locations: studios.items,
         props: propItems(propsDoc),
         environments: environments.items,

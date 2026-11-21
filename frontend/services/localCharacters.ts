@@ -65,7 +65,9 @@ function markGenerationFailed(
 // 它是后续派生状态图的基准网格，因此不能带入服饰/剧情等细节，也不叠加工程美术风格。
 // 防审核注意：发往绘图模型的文案必须正向、明确着装（统一纯白素体衣），禁止"无服装/不着装"
 // 这类负向裸体暗示表述——既往有过触发厂商 output sensitive information 拦截的事故。
-const NON_BODY_CLAUSE = /冰镐|步枪|手枪|枪械|枪支|武器|匕首|刀具|铁钎|弹药|爆炸物|手持|持握|佩戴|携带|腰间|后腰|身着|穿着|防寒服|棉袄|棉袍|制服|护目镜|面罩|毛帽|皮鞋|袖口/;
+// 服装/配饰/持物描述不能进入白膜提示词：拆分产出的 base_appearance 常混入「穿深灰色旧毛衣」这类文本，
+// 旧规则只拦「身着/穿着」，拦不住单字「穿」与具体衣物名词，导致白膜正面被生成成穿便服。
+const NON_BODY_CLAUSE = /冰镐|步枪|手枪|枪械|枪支|武器|匕首|刀具|铁钎|弹药|爆炸物|手持|持握|佩戴|携带|腰间|后腰|身着|穿着|穿|戴|防寒服|棉袄|棉袍|制服|毛衣|衬衫|外套|大衣|风衣|雨衣|斗篷|披风|长衫|长袍|上衣|T恤|裤子|长裤|短裤|牛仔裤|裙|连衣裙|鞋|靴|帽|围巾|领带|领结|手套|背包|挎包|书包|眼镜|墨镜|项链|戒指|手表|腰带|皮带|纽扣|衣领|袖口|口袋/i;
 
 function cleanBaseAppearance(value: unknown): string {
   // 老数据可能把服装/道具混入体貌字段；只净化发给模型的提示词，不改工程原文。
@@ -76,6 +78,10 @@ function cleanBaseAppearance(value: unknown): string {
     .join('，');
 }
 
+// 每张图只允许一个视角：提示词写「三视图」会被模型画成三视角拼图，
+// 正面参考图因此不是干净的正脸站姿，后续状态图与分镜一致性都会被带偏。
+const SINGLE_VIEW = '单一视角，画面只包含一个完整人物，不要拼图、不要多视图';
+
 export function buildBaseModelPrompts(src: any): { front: string; side: string; back: string } {
   // 只取体貌字段（不含 outfit/description 等服装剧情描述），服饰/道具描述只剔除、不写入。
   const body = cleanBaseAppearance(src.base_appearance || src.hairstyle || src.appearance);
@@ -83,16 +89,16 @@ export function buildBaseModelPrompts(src: any): { front: string; side: string; 
     + '固定同一长相、体型与基础发型，A-Pose 中性站姿、双臂约45度自然下斜，中性表情，双手空置';
   const identity = body ? `${body}，` : '';
   return {
-    front: src.front_prompt || `${identity}${neutral}，正面全身三视图，纯白背景`,
-    side: src.side_prompt || `${identity}${neutral}，侧面全身三视图，纯白背景`,
-    back: src.back_prompt || `${identity}${neutral}，背面全身三视图，纯白背景`,
+    front: src.front_prompt || `${identity}${neutral}，正面全身，${SINGLE_VIEW}，纯白背景`,
+    side: src.side_prompt || `${identity}${neutral}，侧面全身，${SINGLE_VIEW}，纯白背景`,
+    back: src.back_prompt || `${identity}${neutral}，背面全身，${SINGLE_VIEW}，纯白背景`,
   };
 }
 
 // 状态图 = 白膜体貌（身份锚定）+ 服饰 + 状态参数；代表角色在某分镜中的造型，套用工程美术风格。
 export function buildStatePrompts(ch: any, state: any): { front: string; side: string; back: string } {
-  // 状态外貌优先：新状态创建时从白膜复制，后续修改必须真实进入生成提示词。
-  const identity = String(state.appearance || state.base_appearance || ch.base_appearance || ch.appearance || '').trim();
+  // 身份锚定只取体貌：外貌字段可能混入服装描述，服装交给 outfit/状态参数表达，避免身份段重复带衣服。
+  const identity = cleanBaseAppearance(state.appearance || state.base_appearance || ch.base_appearance || ch.appearance || '');
   const outfit = String(state.outfit || '').trim();
   const performance = String(state.personality || '').trim();
   const extras = [state.hairstyle, state.age_stage, state.body_elements, state.accessories, state.held_props]
@@ -116,12 +122,15 @@ export function buildStatePrompts(ch: any, state: any): { front: string; side: s
   ].filter(Boolean);
   const core = parts.join('，');
   const pose: Record<'front' | 'side' | 'back', string> = {
-    front: '正面全身设定图', side: '侧面全身设定图', back: '背面全身设定图',
+    front: `正面全身，${SINGLE_VIEW}`, side: `侧面全身，${SINGLE_VIEW}`, back: `背面全身，${SINGLE_VIEW}`,
   };
+  // 状态参数里出现光线/时间/天气/补充氛围时，白底会把氛围抹掉；改为呼应该状态的简洁背景。
+  const hasSceneParams = !!(state.lighting || state.time_of_day || state.weather || state.prompt_extra);
+  const background = hasSceneParams ? '背景简洁并呼应上述状态氛围，突出人物' : '白色背景';
   return {
-    front: state.front_prompt || `${core}，${pose.front}，白色背景`,
-    side: state.side_prompt || `${core}，${pose.side}，白色背景`,
-    back: state.back_prompt || `${core}，${pose.back}，白色背景`,
+    front: state.front_prompt || `${core}，${pose.front}，${background}`,
+    side: state.side_prompt || `${core}，${pose.side}，${background}`,
+    back: state.back_prompt || `${core}，${pose.back}，${background}`,
   };
 }
 
@@ -259,9 +268,12 @@ async function handleStateGenerateViews(charId: number, stateId: number, body: a
   const prompts = isBase
     ? buildBaseModelPrompts({ ...ch, ...state, base_appearance: state.appearance || state.base_appearance || ch.base_appearance })
     : buildStatePrompts(ch, state);
-  // 状态图以白膜三视图作参考图保持同一角色一致；受角色/状态 use_reference_images 开关控制（白膜自身不用参考）。
-  const useRef = !isBase && Boolean(state.use_reference_images ?? ch.use_reference_images);
+  // 状态图以白膜三视图作参考图保持同一角色一致；白膜自身不用参考。
+  // 未显式配置时默认开启（白膜三视图齐备即作为身份参考），显式 false 才关闭。
   const baseState = isBase ? null : doc.items.find((s) => Number(s.character_id) === charId && s.is_base_model);
+  const baseReady = !!(baseState?.front_view_url && baseState?.side_view_url && baseState?.back_view_url);
+  const refSetting = state.use_reference_images ?? ch.use_reference_images;
+  const useRef = !isBase && (refSetting === undefined ? baseReady : Boolean(refSetting));
   const refFor = (view: 'front' | 'side' | 'back'): string[] | undefined => {
     if (!useRef || !baseState) return undefined;
     const url = baseState[`${view}_view_url`];

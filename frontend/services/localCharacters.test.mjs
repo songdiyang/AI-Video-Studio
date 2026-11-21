@@ -219,3 +219,26 @@ test('状态快捷参数（表情/姿态/光线/时间/天气/补充）都会进
     }
   }
 });
+
+test('白膜提示词会清洗掉混入的服装描述', () => {
+  const prompts = mod.buildBaseModelPrompts({
+    base_appearance: '七十岁老人，瘦，穿深灰色旧毛衣，袖口松垮起球，手上青筋明显',
+  });
+  for (const view of ['front', 'side', 'back']) {
+    assert.ok(!prompts[view].includes('毛衣'), `${view} 提示词不应包含服装`);
+    assert.ok(prompts[view].includes('七十岁老人'), `${view} 应保留体貌`);
+  }
+});
+
+test('白膜/状态提示词强调单一视角，不再出现「三视图」拼图指令', () => {
+  const base = mod.buildBaseModelPrompts({ base_appearance: '七十岁老人' });
+  for (const view of ['front', 'side', 'back']) {
+    assert.ok(!base[view].includes('三视图'), `白膜 ${view} 不应包含三视图`);
+    assert.ok(base[view].includes('单一视角'), `白膜 ${view} 应包含单一视角`);
+  }
+  const state = mod.buildStatePrompts({ base_appearance: '七十岁老人' }, { name: '测试' });
+  for (const view of ['front', 'side', 'back']) {
+    assert.ok(!state[view].includes('三视图'), `状态 ${view} 不应包含三视图`);
+    assert.ok(state[view].includes('单一视角'), `状态 ${view} 应包含单一视角`);
+  }
+});
