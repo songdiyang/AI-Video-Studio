@@ -253,6 +253,7 @@ async fn handle_conn(app: AppHandle, mut stream: TcpStream) -> io::Result<()> {
     if matches!(
         (method.as_str(), path.as_str()),
         ("POST", "/__aivs__/ui/click")
+            | ("POST", "/__aivs__/ui/move")
             | ("POST", "/__aivs__/ui/screenshot")
             | ("GET", "/__aivs__/ui/screenshot")
     ) {
@@ -430,6 +431,33 @@ async fn write_response(
     Ok(())
 }
 
+// ==================== 代理光标可视化 ====================
+// 智能体（内置动作或外部开发者接口）执行鼠标操作时向前端广播落点，
+// 前端绘制一个 pointer-events:none 的光标覆盖层，让用户看见“谁在点哪里”。
+
+#[derive(Clone, Serialize)]
+struct AgentMouseEvent {
+    kind: String,
+    x: f64,
+    y: f64,
+    button: Option<String>,
+    source: String,
+}
+
+fn emit_agent_mouse(app: &AppHandle, kind: &str, x: f64, y: f64, button: Option<&str>, source: &str) {
+    let _ = app.emit_to(
+        "main",
+        "agent-mouse:action",
+        AgentMouseEvent {
+            kind: kind.to_string(),
+            x,
+            y,
+            button: button.map(|s| s.to_string()),
+            source: source.to_string(),
+        },
+    );
+}
+
 // ==================== UI 自动化（WebView2 CDP） ====================
 //
 // 通过 WebView2 DevTools 协议执行「可信」鼠标事件与页面截图：
@@ -454,7 +482,40 @@ async fn handle_ui_request(
     };
 
     let result: Result<Value, String> = match (method, path) {
-        ("POST", "/__aivs__/ui/click") => ui_click(window, body).await,
+        ("POST", "/__aivs__/ui/click") => {
+            let x = body.as_ref().and_then(|v| v.get("x")).and_then(Value::as_f64);
+            let y = body.as_ref().and_then(|v| v.get("y")).and_then(Value::as_f64);
+            let button = body
+                .as_ref()
+                .and_then(|v| v.get("button"))
+                .and_then(Value::as_str)
+                .unwrap_or("left")
+                .to_string();
+            let result = ui_click(window, body).await;
+            if result.is_ok() {
+                if let (Some(x), Some(y)) = (x, y) {
+                    emit_agent_mouse(app, "click", x, y, Some(&button), "dev-api");
+                }
+            }
+            result
+        }
+        ("POST", "/__aivs__/ui/move") => {
+            let x = body.as_ref().and_then(|v| v.get("x")).and_then(Value::as_f64);
+            let y = body.as_ref().and_then(|v| v.get("y")).and_then(Value::as_f64);
+            match (x, y) {
+                (Some(x), Some(y)) => cdp_call(
+                    window,
+                    "Input.dispatchMouseEvent",
+                    serde_json::json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0 }),
+                )
+                .await
+                .map(|_| {
+                    emit_agent_mouse(app, "move", x, y, None, "dev-api");
+                    serde_json::json!({ "ok": true, "x": x, "y": y })
+                }),
+                _ => Err("缺少 x/y".to_string()),
+            }
+        }
         ("POST", "/__aivs__/ui/screenshot") => {
             let inline = body
                 .as_ref()
@@ -702,6 +763,7 @@ pub async fn ui_agent_move(app: AppHandle, x: f64, y: f64) -> Result<Value, Stri
             serde_json::json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0 }),
         )
         .await?;
+        emit_agent_mouse(&app, "move", x, y, None, "agent");
         return Ok(serde_json::json!({ "success": true, "x": x, "y": y }));
     }
     #[cfg(not(windows))]
@@ -758,13 +820,18 @@ aria: t.getAttribute('aria-label') || '', title: t.getAttribute('title') || '' }
                 }
             }
         }
+        let btn = button.unwrap_or_else(|| "left".to_string());
         let body = serde_json::json!({
             "x": x,
             "y": y,
-            "button": button.unwrap_or_else(|| "left".to_string()),
+            "button": btn.clone(),
             "clickCount": click_count.unwrap_or(1),
         });
-        return ui_click(window, Some(body)).await;
+        let result = ui_click(window, Some(body)).await;
+        if result.is_ok() {
+            emit_agent_mouse(&app, "click", x, y, Some(&btn), "agent");
+        }
+        return result;
     }
     #[cfg(not(windows))]
     {
@@ -980,6 +1047,7 @@ fn capabilities_body() -> String {
                 "description": "模拟可信鼠标点击与页面截图（Windows/WebView2，走 DevTools 协议；坐标为视口 CSS 像素）",
                 "endpoints": [
                     "POST /__aivs__/ui/click {x, y, button?=left|right|middle, clickCount?}",
+                    "POST /__aivs__/ui/move {x, y}（移动代理光标）",
                     "POST /__aivs__/ui/screenshot {inline?}",
                     "GET  /__aivs__/ui/screenshot",
                     "POST /__aivs__/ui/open-scene {sceneId}（前端执行：工作台已加载该分镜时打开标签页）",

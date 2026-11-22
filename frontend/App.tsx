@@ -165,6 +165,8 @@ const PendingProjectOpen: React.FC = () => {
   return null;
 };
 
+import AgentCursorOverlay from './components/AgentCursorOverlay';
+
 const App: React.FC = () => {
   // 定期清理过期附件缓存
   useEffect(() => {
@@ -201,6 +203,8 @@ const App: React.FC = () => {
   return (
     <ErrorBoundary>
       <Router>
+        {/* 代理光标：智能体操作鼠标时显示落点与来源（展示层，不拦截点击） */}
+        <AgentCursorOverlay />
         <PreviewProvider>
           <Routes>
             {/* 公开路由 - 不需要登录 */}

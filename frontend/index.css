@@ -1717,3 +1717,20 @@ html.browser-mobile-unsupported .mobile-support-notice {
 .confirm-check-warning::after {
   background-color: var(--warning) !important;
 }
+
+/* 代理光标点击涟漪（AgentCursorOverlay） */
+@keyframes agent-cursor-ripple {
+  from { transform: translate(-12px, -12px) scale(0.4); opacity: 0.9; }
+  to { transform: translate(-12px, -12px) scale(2.8); opacity: 0; }
+}
+.agent-cursor-ripple {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 2px solid rgba(79, 140, 255, 0.95);
+  background: rgba(79, 140, 255, 0.2);
+  animation: agent-cursor-ripple 650ms ease-out forwards;
+}
