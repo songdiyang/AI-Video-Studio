@@ -1792,6 +1792,9 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     delete_scene: '删除分镜',
     delete_script: '删除剧本',
     update_scene: '更新分镜',
+    ui_find: '界面元素定位',
+    ui_click: '界面点击',
+    ui_move: '移动鼠标',
   }), []);
   const TASK_KIND_LABEL: Record<TaskCardData['kind'], string> = useMemo(() => ({
     storyboard: '分镜拆分',
@@ -2335,6 +2338,61 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       });
       const groups = [...scopeCount.entries()].map(([sc, n]) => `${sc}：${n} 个`).join('，');
       return `【工程分镜清单】共 ${list.length} 个（${groups}）\n${renderScenesForAgent(list, Number(params?.max) || 80)}\n以上 ID 为工程内真实分镜 ID，可直接用于 generate_frame / generate_video / inspect_quality / update_scene 等动作的 sceneId。`;
+    }
+
+    // 真实鼠标操作：智能体在缺少专用 action 时直接操作界面。
+    // 实现在面板内完成，不依赖分镜工作台是否挂载；坐标一律来自 ui_find 的返回值。
+    if (action === 'ui_find' || action === 'ui_click' || action === 'ui_move') {
+      const tauri = (window as any).__TAURI__;
+      if (!tauri?.core?.invoke) {
+        return { success: false, error: '当前环境不支持界面鼠标操作（仅桌面端）' };
+      }
+      try {
+        if (action === 'ui_find') {
+          const text = String(params?.text || '').trim();
+          const selector = String(params?.selector || '').trim();
+          if (!text && !selector) return { success: false, error: 'ui_find 需要 text 或 selector' };
+          onProgress?.('定位界面元素…');
+          const elements = await tauri.core.invoke('ui_agent_find', {
+            text: text || null,
+            selector: selector || null,
+            limit: Number(params?.limit) || 8,
+          });
+          const list = Array.isArray(elements) ? elements : [];
+          const summary = list.length
+            ? `界面元素定位（${list.length} 个）：\n${list.map((el: any, i: number) => `${i + 1}. ${el.tag}${el.aria ? `[${el.aria}]` : ''}「${el.text}」→ (${el.x},${el.y})${el.disabled ? '（禁用，不可点击）' : ''}`).join('\n')}`
+            : '界面元素定位：未找到匹配元素（可换 text/selector，或先截图确认当前界面）';
+          return { success: true, summary, data: { elements: list } };
+        }
+
+        const x = Number(params?.x);
+        const y = Number(params?.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          return { success: false, error: `${action} 需要数值 x/y（CSS 像素）` };
+        }
+        if (action === 'ui_move') {
+          await tauri.core.invoke('ui_agent_move', { x, y });
+          return { success: true, summary: `鼠标已移动到 (${x}, ${y})` };
+        }
+        const button = ['left', 'right', 'middle'].includes(String(params?.button)) ? String(params?.button) : 'left';
+        const clickCount = Math.min(3, Math.max(1, Number(params?.clickCount) || 1));
+        onProgress?.(`点击界面 (${x}, ${y})…`);
+        const result = await tauri.core.invoke('ui_agent_click', {
+          x,
+          y,
+          button,
+          clickCount,
+          confirm: params?.confirm === true,
+        });
+        const targetText = result?.target?.text ? `，目标「${String(result.target.text).slice(0, 40)}」` : '';
+        return {
+          success: true,
+          summary: `已在 (${x}, ${y}) 执行${button === 'right' ? '右键' : button === 'middle' ? '中键' : '左键'}点击${targetText}`,
+          data: result,
+        };
+      } catch (err) {
+        return { success: false, error: toErrorMessage(err) || '界面鼠标操作失败' };
+      }
     }
 
     // 工作台动作执行器未注册（当前页面没挂载分镜工作台/资源面板）时，

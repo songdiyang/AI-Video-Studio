@@ -55,6 +55,10 @@ export const AGENT_AUTO_ACTIONS: ReadonlySet<string> = new Set([
   'view_image',
   'query_media_info',
   'get_task_status',
+  // 界面鼠标操作（无专用 action 时直接操作真实界面）
+  'ui_find',
+  'ui_click',
+  'ui_move',
   // 角色库
   'create_character',
   'update_character',

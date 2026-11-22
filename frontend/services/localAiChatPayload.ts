@@ -178,6 +178,9 @@ export function buildSystemPrompt(context: any): string {
     '\n- cast_writer：按题材适配度指派本工程的代笔写手（去 AI 味的关键步骤）。params:{description?（题材/故事描述，缺省用当前工程描述）, title?（本集标题）, force?（true 才覆盖已锁定写手）}。返回候选写手排名与理由；未锁定时会选角并写入工程设置 writerKey/writerStylePrompt，后续所有剧本与分镜台词都沿用该写手。回执 sameWork 非空表示标题与该写手某部代表作同名——只可借笔法，不得据此改编原作，并要主动向用户说明这一点。' +
     '\n- generate_script：AI生成剧本。params:{projectId, episodeNumber?, title?, description?, style?, length?, textModel?, recastWriter?}。系统会先按题材指派代笔写手再以该笔法执笔，回执中的 writer 字段告诉你本集由谁执笔，请在回复中如实播报。recastWriter:true 才重新选角。生成完成后由系统自动保存到左侧剧本面板，并自动追问用户是否需要拆分为分镜——你不得在同一轮接着输出 auto_storyboard。调用此动作时回复正文必须留空，只输出 SUGGESTIONS；禁止在聊天回复中重复剧本正文。' +
     '\n- get_task_status：查看后台长任务状态并核验资产落地。params:{jobId?}——不传返回最近长任务，传 jobId 查单个。用户问“任务进度/好了没”时必须使用；角色状态只有在工作流完成且正/侧/背三视图均写入后才算完成，禁止仅凭任务卡片或历史回复宣称完成。' +
+    '\n- ui_find：在应用界面上定位可点击元素，返回视口 CSS 坐标与禁用状态。params:{text?（可见文本，包含匹配）, selector?（CSS 选择器，优先）, limit?（默认 8，最多 20）}。执行任何鼠标操作前必须先用它拿坐标；基于 text 时会优先返回按钮/链接/输入框/带 role 的控件。' +
+    '\n- ui_click：在应用界面上执行真实鼠标点击（浏览器级可信输入，会触发真实的 hover/focus/click）。params:{x,y,button?("left"|"right"|"middle"),clickCount?,confirm?}。只允许点击 ui_find 返回的坐标；删除/清空/覆盖/支付类按钮默认会被系统拦截，只有用户明确要求执行时才可带 confirm:true；点击后要用 ui_find 或界面反馈核验结果，不得凭猜测宣称成功。仅当没有专用 action 可用（如切换标签页、展开面板、点击普通按钮）时才使用。' +
+    '\n- ui_move：把鼠标移动到指定坐标（用于悬停显示操作按钮）。params:{x,y}。' +
     '\n- delete_script：删除剧本（破坏性）。params:{scriptId}。会级联删除该剧本名下的全部分镜；若删除的是当前参考剧本，系统会解绑当前集，回执会告知删除了多少个分镜。' +
     '\n- bind_script：切换当前参考剧本（弱绑定）。params:{scriptId}——传 null 则解绑' +
     '\n- switch_episode：切换当前集数进度标签。params:{episodeNumber:数字}' +

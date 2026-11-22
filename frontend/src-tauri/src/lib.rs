@@ -158,6 +158,10 @@ pub fn run() {
       // 开发者 API 桥（前端注册监听后置 ready；前端回执 HTTP 响应）
       dev_api::bridge_ready,
       dev_api::bridge_respond,
+      // 智能体鼠标动作（真实 WebView2 输入）
+      dev_api::ui_agent_find,
+      dev_api::ui_agent_click,
+      dev_api::ui_agent_move,
 
       // Rust 托管任务队列（提交/查询/列表/取消/续跑/消费）
       queue::queue_submit,

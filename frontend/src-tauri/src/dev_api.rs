@@ -687,6 +687,186 @@ async fn ui_screenshot(
     Ok(out)
 }
 
+// ==================== 智能体鼠标动作（Tauri 命令） ====================
+// 与应用内动作系统对接：智能体先 ui_find 拿坐标，再 ui_click/ui_move 执行真实鼠标操作。
+// 与 /__aivs__/ui/* 共用 WebView2 CDP 的可信输入实现。
+
+#[tauri::command]
+pub async fn ui_agent_move(app: AppHandle, x: f64, y: f64) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        let window = app.get_webview_window("main").ok_or("主窗口未打开")?;
+        cdp_call(
+            window,
+            "Input.dispatchMouseEvent",
+            serde_json::json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0 }),
+        )
+        .await?;
+        return Ok(serde_json::json!({ "success": true, "x": x, "y": y }));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, x, y);
+        Err("鼠标模拟仅支持 Windows（WebView2）".to_string())
+    }
+}
+
+/// 危险按钮关键词：命中时默认拦截，需调用方显式 confirm=true。
+const DESTRUCTIVE_LABELS: [&str; 9] = [
+    "删除", "清空", "重置", "覆盖", "卸载", "退出", "支付", "购买", "恢复默认",
+];
+
+#[tauri::command]
+pub async fn ui_agent_click(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    button: Option<String>,
+    click_count: Option<i64>,
+    confirm: Option<bool>,
+) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        let window = app.get_webview_window("main").ok_or("主窗口未打开")?;
+        // 预检落点元素：危险按钮默认不点，避免智能体误触删除/覆盖类操作。
+        let probe = format!(
+            "(() => {{ const el = document.elementFromPoint({x}, {y}); if (!el) return null; \
+const t = el.closest('button,a,[role=\\\"button\\\"],label,[role=\\\"menuitem\\\"]') || el; \
+return {{ text: String(t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80), \
+aria: t.getAttribute('aria-label') || '', title: t.getAttribute('title') || '' }}; }})()"
+        );
+        if let Ok(evaluated) = cdp_call(
+            window.clone(),
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": probe, "returnByValue": true }),
+        )
+        .await
+        {
+            if let Some(target) = evaluated.pointer("/result/value") {
+                let label = format!(
+                    "{} {} {}",
+                    target.get("text").and_then(Value::as_str).unwrap_or(""),
+                    target.get("aria").and_then(Value::as_str).unwrap_or(""),
+                    target.get("title").and_then(Value::as_str).unwrap_or(""),
+                );
+                if confirm != Some(true) && DESTRUCTIVE_LABELS.iter().any(|word| label.contains(word)) {
+                    let shown = label.split_whitespace().collect::<Vec<_>>().join(" ");
+                    return Err(format!(
+                        "目标按钮疑似破坏性操作（{}），已拦截。若用户已明确要求执行，请带 confirm=true 重试",
+                        if shown.is_empty() { "无文本".to_string() } else { shown.chars().take(60).collect() }
+                    ));
+                }
+            }
+        }
+        let body = serde_json::json!({
+            "x": x,
+            "y": y,
+            "button": button.unwrap_or_else(|| "left".to_string()),
+            "clickCount": click_count.unwrap_or(1),
+        });
+        return ui_click(window, Some(body)).await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, x, y, button, click_count, confirm);
+        Err("鼠标模拟仅支持 Windows（WebView2）".to_string())
+    }
+}
+
+/// 在界面查找可点击元素：优先交互元素（按钮/链接/输入框/带 role 的控件），
+/// 找不到再用普通文本节点兜底。返回视口 CSS 像素的中心坐标与禁用状态。
+#[tauri::command]
+pub async fn ui_agent_find(
+    app: AppHandle,
+    text: Option<String>,
+    selector: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        let query = text.unwrap_or_default();
+        let sel = selector.unwrap_or_default();
+        if query.trim().is_empty() && sel.trim().is_empty() {
+            return Err("text 或 selector 至少提供一个".to_string());
+        }
+        let lim = limit.unwrap_or(8).clamp(1, 20);
+        let template = r#"(() => {
+  const q = __Q__; const sel = __SEL__; const lim = __LIM__;
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const collect = (nodes, fallback) => {
+    const hits = [];
+    for (const el of nodes) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      if (rect.bottom < 0 || rect.right < 0 || rect.top > innerHeight || rect.left > innerWidth) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') continue;
+      const text = norm(el.textContent);
+      const aria = norm(el.getAttribute('aria-label'));
+      const title = norm(el.getAttribute('title'));
+      const textHit = !!q && text.includes(q);
+      const labelHit = !!q && (aria.includes(q) || title.includes(q));
+      if (!sel && !textHit && !labelHit) continue;
+      if (fallback && !labelHit && text.length > 200) continue;
+      hits.push({
+        tag: el.tagName,
+        text: text.slice(0, 100),
+        aria,
+        title,
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+        _score: sel ? 0 : (labelHit ? 0 : text.length),
+      });
+      if (hits.length >= 200) break;
+    }
+    hits.sort((a, b) => a._score - b._score || a.text.length - b.text.length);
+    const seen = new Set();
+    const out = [];
+    for (const hit of hits) {
+      const key = hit.x + ':' + hit.y + ':' + hit.tag;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      delete hit._score;
+      out.push(hit);
+      if (out.length >= lim) break;
+    }
+    return out;
+  };
+  if (sel) return collect(Array.from(document.querySelectorAll(sel)), false);
+  const interactive = collect(Array.from(document.querySelectorAll(
+    'button,a,input,textarea,select,label,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[aria-label],[title]'
+  )), false);
+  if (interactive.length) return interactive;
+  return collect(Array.from(document.querySelectorAll('div,span,h1,h2,h3,p')), true);
+})()"#;
+        let q_json = serde_json::to_string(&query).map_err(|e| e.to_string())?;
+        let sel_json = serde_json::to_string(&sel).map_err(|e| e.to_string())?;
+        let expr = template
+            .replace("__Q__", &q_json)
+            .replace("__SEL__", &sel_json)
+            .replace("__LIM__", &lim.to_string());
+        let window = app.get_webview_window("main").ok_or("主窗口未打开")?;
+        let evaluated = cdp_call(
+            window,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expr, "returnByValue": true }),
+        )
+        .await?;
+        return Ok(evaluated
+            .pointer("/result/value")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, text, selector, limit);
+        Err("鼠标模拟仅支持 Windows（WebView2）".to_string())
+    }
+}
+
 #[cfg(windows)]
 fn png_size(bytes: &[u8]) -> (u32, u32) {
     if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
