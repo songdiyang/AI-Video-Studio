@@ -85,8 +85,12 @@ const SINGLE_VIEW = '单一视角，画面只包含一个完整人物，不要�
 export function buildBaseModelPrompts(src: any): { front: string; side: string; back: string } {
   // 只取体貌字段（不含 outfit/description 等服装剧情描述），服饰/道具描述只剔除、不写入。
   const body = cleanBaseAppearance(src.base_appearance || src.hairstyle || src.appearance);
-  const neutral = '角色白色哑光人台模型，身穿简洁贴身的纯白素体衣（短袖连体款），'
-    + '固定同一长相、体型与基础发型，A-Pose 中性站姿、双臂约45度自然下斜，中性表情，双手空置';
+  // 「人台模型」会被模型字面理解成纯白雕塑：侧面曾整张画成无肤色的人台。
+  // 这里明确真人质感与自然肤色，白只约束衣服布料，不再描述人体为「白色」。
+  const neutral = '写实真人模特，自然肤色，保留真实面部五官、皮肤纹理与毛发质感，'
+    + '身穿简洁贴身的纯白素体衣（短袖连体款，衣料为白色哑光布），'
+    + '固定同一长相、体型与基础发型，A-Pose 中性站姿、双臂约45度自然下斜，中性表情，双手空置；'
+    + '人物为真人质感，不是白色雕塑、人台模型或陶瓷效果';
   const identity = body ? `${body}，` : '';
   return {
     front: src.front_prompt || `${identity}${neutral}，正面全身，${SINGLE_VIEW}，纯白背景`,

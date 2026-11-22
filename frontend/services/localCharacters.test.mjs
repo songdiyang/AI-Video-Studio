@@ -242,3 +242,12 @@ test('白膜/状态提示词强调单一视角，不再出现「三视图」拼�
     assert.ok(state[view].includes('单一视角'), `状态 ${view} 应包含单一视角`);
   }
 });
+
+test('白膜提示词明确真人质感与自然肤色，避免整体白人台', () => {
+  const prompts = mod.buildBaseModelPrompts({ base_appearance: '七十岁老人' });
+  for (const view of ['front', 'side', 'back']) {
+    assert.ok(prompts[view].includes('自然肤色'), `${view} 应强调自然肤色`);
+    assert.ok(prompts[view].includes('真人模特'), `${view} 应强调真人质感`);
+    assert.ok(prompts[view].includes('纯白素体衣'), `${view} 白色只应约束服装`);
+  }
+});
