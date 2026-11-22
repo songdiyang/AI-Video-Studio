@@ -51,8 +51,10 @@ const MODEL_PROVIDERS: ModelProvider[] = [
     id: 'deepseek', name: 'DeepSeek',
     supportedCategories: ['text', 'multimodal'],
     modelsByCategory: {
-      text: ['deepseek-chat'],
-      multimodal: ['deepseek-reasoner'],
+      // 官方现行模型名：deepseek-flash = V4.1-Flash-1017（1M 上下文，支持工具/图像理解），
+      // deepseek-v4-pro = V4-Pro-0813（更强、更贵）；旧名 deepseek-chat/reasoner 已弃用
+      text: ['deepseek-flash', 'deepseek-v4-pro'],
+      multimodal: ['deepseek-flash'],
     },
     defaultApiBase: 'https://api.deepseek.com/v1', isCustom: false, color: '#4d6bfe', abbr: 'DS', logoUrl: '/providers/deepseek.svg',
   },
