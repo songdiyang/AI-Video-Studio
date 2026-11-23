@@ -67,6 +67,65 @@ function unwrapCodeFence(raw: string): string {
 }
 
 /**
+ * DeepSeek 原生工具调用标记（DSML）容错。
+ * 模型偶尔无视 [SUGGESTIONS] 协议，直接输出
+ *   <| | DSML | | calls>
+ *   <| | DSML | | invoke name="get_task_status">
+ *   <| | DSML | | parameter name="jobId" string="true">ag_xxx</ | | DSML | | parameter>
+ *   </ | | DSML | | invoke>
+ * 旧清洗只拦 <tool_call>，这些标记会原样泄漏到对话且动作被静默丢弃。
+ * 这里把 invoke 还原为 suggestions，并清除所有 DSML 标记（含空壳 calls）。
+ */
+const DSML_INVOKE_RE = /<\s*\|[^>]*?DSML[^>]*?invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\s*\/\s*\|[^>]*?DSML[^>]*?invoke\s*>/gi;
+const DSML_PARAM_RE = /<\s*\|[^>]*?DSML[^>]*?parameter\s+name="([^"]+)"[^>]*>([\s\S]*?)<\s*\/\s*\|[^>]*?DSML[^>]*?parameter\s*>/gi;
+const DSML_TAG_RE = /<\s*\/?\s*\|[^>]*?DSML[^>]*?>/gi;
+
+/** DSML 参数值归一：布尔/数字/JSON 尽量还原，其余保留字符串 */
+function coerceDsmlValue(raw: string): unknown {
+  const text = raw.trim();
+  if (/^(true|false)$/i.test(text)) return text.toLowerCase() === 'true';
+  if (/^-?\d+(?:\.\d+)?$/.test(text)) return Number(text);
+  if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+    try { return JSON.parse(text); } catch { /* 保留原字符串 */ }
+  }
+  return text;
+}
+
+/** 剥离 DSML 标记，并把 invoke 转成 { action, label, params } 建议 */
+function extractDsmlSuggestions(reply: string): { cleanReply: string; suggestions: any[] } {
+  if (!/DSML/i.test(reply)) return { cleanReply: reply, suggestions: [] };
+  const suggestions: any[] = [];
+  let cleanReply = reply.replace(DSML_INVOKE_RE, (_match, name: string, body: string) => {
+    const params: Record<string, unknown> = {};
+    const paramRe = new RegExp(DSML_PARAM_RE.source, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = paramRe.exec(body))) {
+      params[m[1]] = coerceDsmlValue(m[2]);
+    }
+    if (name) suggestions.push({ action: name, label: name, params });
+    return '';
+  });
+  // 清理残余的 calls / invoke / parameter 单标签，避免协议碎片留在正文
+  cleanReply = cleanReply
+    .replace(DSML_TAG_RE, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { cleanReply, suggestions };
+}
+
+/** 合并两批建议，按 action + params 去重（DSML 与标准协议可能同时出现） */
+function mergeSuggestions(primary: any[], extra: any[]): any[] {
+  const out = [...primary];
+  const seen = new Set(out.map((s) => `${s?.action}:${JSON.stringify(s?.params ?? {})}`));
+  for (const s of extra) {
+    const key = `${s?.action}:${JSON.stringify(s?.params ?? {})}`;
+    if (!seen.has(key)) { seen.add(key); out.push(s); }
+  }
+  return out;
+}
+
+/**
  * 从 AI 回复中解析结构化建议（移植自后端 parseSuggestions，并补齐健壮性）。
  * 旧实现只认逐字的 [SUGGESTIONS]，一旦模型改用简写标签就会：
  * ① 动作丢失（系统未执行任何操作）；② 协议原文直接泄漏到对话正文。
@@ -76,7 +135,11 @@ export function parseSuggestions(reply: string): { cleanReply: string; suggestio
   // 完整标签优先：正文里先出现一对方括号简写、后面才是真协议块时，不能错把简写当开头
   const full = reply.match(SUGGEST_FULL_OPEN_RE);
   const open = full || reply.match(SUGGEST_SHORT_OPEN_RE);
-  if (!open || open.index == null) return { cleanReply: reply, suggestions: [] };
+  if (!open || open.index == null) {
+    // 没有标准协议块：仍要剥离 DeepSeek 原生 DSML 工具调用标记，并尽量还原成动作
+    const dsml = extractDsmlSuggestions(reply);
+    return { cleanReply: dsml.cleanReply, suggestions: dsml.suggestions };
+  }
   const isFullTag = !!full && full.index === open.index;
   const bodyStart = open.index + open[0].length;
   const rest = reply.slice(bodyStart);
@@ -86,7 +149,8 @@ export function parseSuggestions(reply: string): { cleanReply: string; suggestio
   // 动作缺失会由 agent 循环的「本轮未触发任何动作」核验回喂模型）；
   // 而简写的 [S] 形式含义不确定，仅当内容确实像 action 指令时才介入，避免误删正常正文。
   if (!isFullTag && !/"(?:suggestions|action|label)"\s*:/.test(rawBody)) {
-    return { cleanReply: reply, suggestions: [] };
+    const dsml = extractDsmlSuggestions(reply);
+    return { cleanReply: dsml.cleanReply, suggestions: dsml.suggestions };
   }
   const blockEnd = close ? bodyStart + (close.index ?? 0) + close[0].length : reply.length;
   let suggestions: any[] = [];
@@ -96,9 +160,12 @@ export function parseSuggestions(reply: string): { cleanReply: string; suggestio
   } catch {
     /* 解析失败仍剥离脏协议块，不让它出现在回复里 */
   }
+  const cleaned = (reply.slice(0, open.index) + reply.slice(blockEnd)).trim();
+  // 标准块之外若还混着 DSML（模型混用两种协议），一并剥离并合并建议
+  const dsml = extractDsmlSuggestions(cleaned);
   return {
-    cleanReply: (reply.slice(0, open.index) + reply.slice(blockEnd)).trim(),
-    suggestions,
+    cleanReply: dsml.cleanReply,
+    suggestions: mergeSuggestions(suggestions, dsml.suggestions),
   };
 }
 
@@ -118,7 +185,7 @@ export function buildSystemPrompt(context: any): string {
   // 离线聊天同样走 [SUGGESTIONS] 文本协议，前端解析并自动执行。
   // 必须在任何上下文存在与否时都告知模型该格式，否则模型会臆造 XML 标签、代码块等伪工具调用文本。
   systemPrompt +=
-    '\n\n当用户要求你执行操作时，直接在回复中告诉用户你正在做什么，并在末尾附上 action 指令，系统会自动执行。格式：\n[SUGGESTIONS]{"suggestions":[{"action":"操作标识","label":"执行内容描述","params":{}}]}[/SUGGESTIONS]\n你可以在一次回复中附带多个 action 指令，系统会依次自动执行。纯闲聊或简单提问不需要 SUGGESTIONS。注意：只能使用下方清单中的 action；不要把动作写成 XML 标签（如 <action>）、```action 代码块或 {"tool_name":...} 这类伪工具调用，系统只解析 [SUGGESTIONS] 协议块。\n标签务必逐字输出为 [SUGGESTIONS] 与 [/SUGGESTIONS]：系统对 [S]、[suggestions] 等简写只做兜底识别，内容不像 action 指令时会被当作普通正文丢弃，导致动作不执行。';
+    '\n\n当用户要求你执行操作时，直接在回复中告诉用户你正在做什么，并在末尾附上 action 指令，系统会自动执行。格式：\n[SUGGESTIONS]{"suggestions":[{"action":"操作标识","label":"执行内容描述","params":{}}]}[/SUGGESTIONS]\n你可以在一次回复中附带多个 action 指令，系统会依次自动执行。纯闲聊或简单提问不需要 SUGGESTIONS。注意：只能使用下方清单中的 action；不要把动作写成 XML 标签（如 <action>）、```action 代码块或 {"tool_name":...} 这类伪工具调用，系统只解析 [SUGGESTIONS] 协议块。\n严禁输出 <| | DSML | | calls>、<| | DSML | | invoke>、<| | DSML | | parameter> 等原生工具调用标记——系统不会执行这些标记，只会把它们当作协议泄漏从正文中剔除。\n标签务必逐字输出为 [SUGGESTIONS] 与 [/SUGGESTIONS]：系统对 [S]、[suggestions] 等简写只做兜底识别，内容不像 action 指令时会被当作普通正文丢弃，导致动作不执行。';
 
   systemPrompt +=
     '\n\n【执行铁律】回复正文不会改变任何数据，只有同一轮回复里附带的 action 才会被系统真正触发。' +
