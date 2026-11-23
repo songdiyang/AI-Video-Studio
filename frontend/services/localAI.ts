@@ -204,6 +204,7 @@ export function inferCategory(modelName: string, provider: string): AICategory {
     n.includes('-vl') || 
     n.includes('imageunderstanding') ||
     n.includes('reasoner') || // DeepSeek Reasoner 是多模态模型
+    (p.includes('deepseek') && n.includes('flash')) || // V4.x Flash 系列支持图像理解（官方文档）
     n.includes('gpt-4o') || // GPT-4o 系列是多模态
     n.includes('gpt-4-vision') ||
     n.includes('glm-4v') || // 智谱 GLM-4V 系列
