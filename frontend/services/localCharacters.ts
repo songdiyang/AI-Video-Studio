@@ -301,12 +301,12 @@ async function handleStateGenerateViews(charId: number, stateId: number, body: a
     inputParams: { characterId: charId, stateId, imageModel: body?.imageModel, characterName: ch.name, stateName: state.name, views },
     onFail: (err) => markGenerationFailed(path, 'characterStates', stateId, jobId, err?.message || '生成失败'),
     run: async () => {
-      const gen = (view: 'front' | 'side' | 'back') => genImageToUrl({
+      const gen = (view: 'front' | 'side' | 'back', prompt: string, refs?: string[]) => genImageToUrl({
         imageModel: body?.imageModel,
-        prompt: prompts[view],
+        prompt,
         projectId,
         nameHint: `char${charId}_state${stateId}_${view}`,
-        refImageUrls: refFor(view),
+        refImageUrls: refs,
         skipArtStyle: isBase,
       });
       // 只重做请求的视图，其余视图沿用已有图（失败重试不把已生成的三视图一并冲掉）。
@@ -317,7 +317,22 @@ async function handleStateGenerateViews(charId: number, stateId: number, body: a
         side: String(current.side_view_url || ''),
         back: String(current.back_view_url || ''),
       };
-      for (const view of views) urls[view] = await gen(view);
+      const anchorFront = () => String(urls.front || current.front_view_url || '');
+      for (const view of views) {
+        const refs = refFor(view) ? [...refFor(view)!] : [];
+        let prompt = prompts[view];
+        // 状态图：侧/背以刚生成的正面图为一致性锚点，白膜对应视角只做体型/角度参考。
+        // 否则三张图各自独立生成，服装、体型与道具很容易各画一套（用户反馈的“视角差距过大”）。
+        if (!isBase && view !== 'front') {
+          const anchor = anchorFront();
+          if (anchor && !refs.includes(anchor)) {
+            refs.push(anchor);
+            const angle = view === 'side' ? '严格 90 度正侧面（不要 3/4 侧身）' : '严格正背面（不要回眸或侧逆视角）';
+            prompt = `${prompt}；图片${refs.length}为当前状态正面图（人物、服装、发型、道具与氛围的一致性基准），其余参考图仅用于体型与视角；要求同一人物、同一套服装与配饰（含鞋子与脚部，不得赤脚、不得增减或更换任何衣物）、同一道具与光线，仅视角不同；视角要求：${angle}`;
+          }
+        }
+        urls[view] = await gen(view, prompt, refs.length ? refs : undefined);
+      }
       const d2 = await loadRestDoc(path, 'characterStates');
       const st = findById(d2.items, stateId);
       if (st) {
