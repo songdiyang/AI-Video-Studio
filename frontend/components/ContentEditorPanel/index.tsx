@@ -1,5 +1,5 @@
-import React, { useId } from 'react';
-import { Check, Circle, Loader2, Save, AlertCircle } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Check, Circle, Loader2, Save, AlertCircle, Pencil } from 'lucide-react';
 import './styles.css';
 
 export type EditorSaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
@@ -34,6 +34,8 @@ export interface ContentEditorPanelProps {
   meta?: React.ReactNode;
   /** 标题行右侧的附加操作（如分镜锁定） */
   extra?: React.ReactNode;
+  /** 提供后标题可点击就地编辑（Enter 提交 / Esc 取消 / 失焦提交） */
+  onTitleChange?: (title: string) => void;
   children: React.ReactNode;
   className?: string;
 }
@@ -54,9 +56,28 @@ const STATUS_HINTS: Record<EditorSaveStatus, string> = {
 /** 统一展示外壳；领域字段、校验、保存与生成均由各编辑器提供。 */
 const ContentEditorPanel: React.FC<ContentEditorPanelProps> = ({
   title, kind, tabs, activeTab, onTabChange, status = 'idle', onSave,
-  actions, meta, extra, children, className = '',
+  actions, meta, extra, onTitleChange, children, className = '',
 }) => {
   const id = useId();
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(title);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!editingTitle) setTitleDraft(title);
+  }, [title, editingTitle]);
+  useEffect(() => {
+    if (!editingTitle) return;
+    titleInputRef.current?.focus();
+    titleInputRef.current?.select();
+  }, [editingTitle]);
+  const cancelTitle = () => { setEditingTitle(false); setTitleDraft(title); };
+  const commitTitle = () => {
+    if (!editingTitle) return;
+    setEditingTitle(false);
+    const next = titleDraft.trim();
+    if (!next || next === title) { setTitleDraft(title); return; }
+    onTitleChange?.(next);
+  };
   const StatusIcon = status === 'saving' ? Loader2 : status === 'error' ? AlertCircle : status === 'saved' ? Check : Circle;
   return (
     <section className={`content-editor-panel ${className}`} aria-label={`${kind}编辑面板`}>
@@ -64,7 +85,33 @@ const ContentEditorPanel: React.FC<ContentEditorPanelProps> = ({
         <h2 className="content-editor-identity" title={`${kind} · ${title || '未命名'}`}>
           <span className="content-editor-kind">{kind}</span>
           <span className="content-editor-title-sep" aria-hidden="true">·</span>
-          <span className="content-editor-title">{title || '未命名'}</span>
+          {editingTitle ? (
+            <input
+              ref={titleInputRef}
+              className="content-editor-title content-editor-title-input"
+              value={titleDraft}
+              maxLength={80}
+              aria-label={`编辑${kind}名称`}
+              onChange={e => setTitleDraft(e.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={e => {
+                if (e.key === 'Enter') { e.preventDefault(); commitTitle(); }
+                else if (e.key === 'Escape') { e.preventDefault(); cancelTitle(); }
+              }}
+            />
+          ) : onTitleChange ? (
+            <button
+              type="button"
+              className="content-editor-title content-editor-title-button"
+              title="点击修改名称"
+              onClick={() => { setTitleDraft(title); setEditingTitle(true); }}
+            >
+              {title || '未命名'}
+              <Pencil size={11} className="content-editor-title-pencil" aria-hidden="true" />
+            </button>
+          ) : (
+            <span className="content-editor-title">{title || '未命名'}</span>
+          )}
         </h2>
         <div className="content-editor-heading-side">
           {extra}

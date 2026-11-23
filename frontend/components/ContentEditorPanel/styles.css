@@ -176,3 +176,49 @@
   .content-editor-heading { gap: 6px; }
   .content-editor-actions { flex-wrap: wrap; justify-content: flex-end; }
 }
+
+/* 标题就地编辑：点击标题改名称，Enter 提交 / Esc 取消 */
+.content-editor-title-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border-radius: 5px;
+  cursor: text;
+  text-align: left;
+}
+.content-editor-title-button:hover,
+.content-editor-title-button:focus-visible {
+  background: rgba(127, 127, 127, 0.12);
+  outline: none;
+}
+.content-editor-title-pencil {
+  opacity: 0;
+  transition: opacity 0.15s;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.content-editor-title-button:hover .content-editor-title-pencil,
+.content-editor-title-button:focus-visible .content-editor-title-pencil {
+  opacity: 0.9;
+}
+.content-editor-title-input {
+  min-width: 140px;
+  max-width: min(46vw, 420px);
+  border: 0;
+  border-bottom: 1px dashed var(--accent, #4f8cff);
+  background: rgba(79, 140, 255, 0.08);
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border-radius: 5px;
+  outline: none;
+  font: inherit;
+  color: var(--text-primary);
+}

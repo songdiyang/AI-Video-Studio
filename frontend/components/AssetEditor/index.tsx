@@ -313,6 +313,7 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
   const status = session.status === 'error' || stateStatus === 'error' ? 'error' : session.status === 'saving' || stateStatus === 'saving' ? 'saving'
     : session.dirty || stateStatus === 'dirty' ? 'dirty' : session.status === 'saved' || stateStatus === 'saved' ? 'saved' : 'idle';
   const panel = <ContentEditorPanel title={activeTab === 'states' ? `${formData.name || '未命名'} · ${stateTitle || '角色状态'}` : formData.name || '未命名'} kind={kind}
+    onTitleChange={activeTab === 'content' ? (next: string) => session.edit({ name: next }) : undefined}
     tabs={tabs} activeTab={activeTab} onTabChange={tab => { void switchTab(tab); }} status={status} onSave={flush} actions={actions}>
     <style>{'@container content-editor (max-width: 639px) { .resource-editor-prop-style .grid-cols-2 { grid-template-columns: minmax(0, 1fr); } }'}</style>
     {session.error && <p role="alert" className="text-danger text-xs mb-2">{session.error}；草稿已保留，可重试保存。</p>}
