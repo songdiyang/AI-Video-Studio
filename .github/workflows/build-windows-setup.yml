@@ -74,7 +74,9 @@ jobs:
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
             Write-Output "::warning::未配置 TAURI_SIGNING_PRIVATE_KEY Secret，本次构建不产出更新签名包（自动更新不可用，安装包照常发布）"
-            npm --prefix frontend run tauri:build:windows -- --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            # 用配置文件而不是内联 JSON：pwsh 经 npm.cmd 转发会吃掉双引号；
+            # tauri:build:windows 脚本已自带 --target，这里不再重复传
+            npm --prefix frontend run tauri:build:windows -- --config src-tauri/tauri.no-updater.conf.json
           } else {
             npm --prefix frontend run tauri:build:windows
           }
