@@ -7,7 +7,7 @@
 // CORS 回退：若浏览器内核（WebView）对某些端点存在跨域限制，则通过 Tauri Rust 命令
 // `ai_proxy`（http 插件）代为转发；可灵 JWT 的 HS256 签名因涉及 SecretKey 一律走 Rust `kling_sign_jwt`。
 
-import { isTauri, getApiBase } from './localApi';
+import { isTauri, getApiBase, dashscopeRoot, isQianwenMaas } from './localApi';
 import { listAIModelConfigs, AIModelConfig } from './localApi';
 import type { HttpStep, PollSpec, TaskStep, TaskPlan } from './queueTypes';
 import { toErrorMessage } from '../utils/errorMessage';
@@ -69,6 +69,15 @@ const VIDEO_MODEL_CAPABILITIES: Array<{ match: string; capability: VideoModelCap
   {
     match: 'seedance-1-0-pro',
     capability: { resolutions: ['480p', '720p', '1080p'], minDuration: 2, maxDuration: 12, formats: ['mp4'] },
+  },
+  {
+    // 千问 MaaS（DashScope 万相）：时长档位以官方 5s/10s 为主，按 5-10s 保守约束
+    match: 'wan3.0-video',
+    capability: { resolutions: ['480p', '720p', '1080p'], minDuration: 5, maxDuration: 10, formats: ['mp4'] },
+  },
+  {
+    match: 'happyhorse',
+    capability: { resolutions: ['480p', '720p', '1080p'], minDuration: 5, maxDuration: 10, formats: ['mp4'] },
   },
 ];
 
@@ -193,11 +202,19 @@ export function inferCategory(modelName: string, provider: string): AICategory {
   
   // IMAGE 模型
   if (n.includes('seedream') || /(^|[^a-z])image([^a-z]|$)/.test(n) || n.includes('t2i') || n.includes('i2i') || n.includes('dall-e')) return 'IMAGE';
+  // 千问 MaaS 的图片模型：happywan 名称看不出类别，单独识别
+  if (p.includes('qianwenai') && n.startsWith('happywan')) return 'IMAGE';
   
   // VIDEO 模型
-  if (n.includes('seedance') || p.includes('kling') || n.includes('video') || n.includes('i2v') || n.includes('t2v') || n.includes('sora') || n.includes('cogvideo') || n.includes('vidu')) return 'VIDEO';
+  if (n.includes('seedance') || p.includes('kling') || n.includes('video') || n.includes('i2v') || n.includes('t2v') || n.includes('r2v') || n.includes('sora') || n.includes('cogvideo') || n.includes('vidu')) return 'VIDEO';
   
   // MULTIMODAL 模型（支持文本+图像/视频输入）
+  // 千问 MaaS 网关文本模型实测支持图像理解（2026-12 实测；qwen3.7-max 与 deepseek-v4-pro 不收图）
+  if (p.includes('qianwenai')) {
+    const vision = new Set(['auto', 'qwen4-max', 'qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-plus', 'qwen3.6-flash',
+      'qwen4-35b-a3b', 'deepseek-v4.1-flash', 'glm-5.4']);
+    if (vision.has(n)) return 'MULTIMODAL';
+  }
   if (
     n.includes('vision') || 
     n.includes('multimodal') || 
@@ -370,12 +387,70 @@ function extractUsageFromData(data: any): ChatResult['usage'] {
   return { input_tokens: input, output_tokens: output, total_tokens: u.total_tokens || input + output };
 }
 
+// ---- Anthropic messages 协议（api_protocol === 'anthropic'）----
+// 与 OpenAI 的差异：system 是顶层字段、content 用 block 数组、鉴权用 x-api-key + anthropic-version。
+
+function toAnthropicBlocks(content: unknown): any {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return String(content ?? '');
+  const blocks: any[] = [];
+  for (const c of content as any[]) {
+    if (!c) continue;
+    if (c.type === 'input_text' || c.type === 'text') {
+      blocks.push({ type: 'text', text: String(c.text ?? '') });
+    } else if (c.type === 'input_image' || c.type === 'image' || c.type === 'image_url') {
+      const url = String(c.image_url?.url || c.image_url || c.url || '');
+      const data = /^data:(image\/[\w.+-]+);base64,(.+)$/i.exec(url);
+      if (data) blocks.push({ type: 'image', source: { type: 'base64', media_type: data[1], data: data[2] } });
+      else if (url) blocks.push({ type: 'text', text: `[图片：${url}]` });
+    } else if (typeof c === 'string') {
+      blocks.push({ type: 'text', text: c });
+    }
+  }
+  return blocks.length ? blocks : '';
+}
+
+function splitAnthropicMessages(messages: Array<{ role: string; content: unknown }>): {
+  system?: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: any }>;
+} {
+  const systemParts: string[] = [];
+  const rest: Array<{ role: 'user' | 'assistant'; content: any }> = [];
+  for (const m of messages) {
+    if (m.role === 'system') {
+      const text = typeof m.content === 'string'
+        ? m.content
+        : Array.isArray(m.content) ? m.content.map((c: any) => c?.text || '').join('') : String(m.content ?? '');
+      if (text) systemParts.push(text);
+      continue;
+    }
+    rest.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: toAnthropicBlocks(m.content) });
+  }
+  return { system: systemParts.join('\n\n') || undefined, messages: rest };
+}
+
+function extractAnthropicText(data: any): string {
+  const blocks = Array.isArray(data?.content) ? data.content : [];
+  return blocks.filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('');
+}
+
 export async function chatText(opts: {
   model: OfflineModel;
   messages: Array<{ role: string; content: unknown }>;
   temperature?: number;
 }): Promise<ChatResult> {
   const base = getApiBase(opts.model);
+  // ---- Anthropic messages 协议 ----
+  if (opts.model.api_protocol === 'anthropic') {
+    const { system, messages } = splitAnthropicMessages(opts.messages);
+    const data = await vendorFetch({
+      url: `${base}/messages`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': opts.model.api_key, 'anthropic-version': '2023-06-01' },
+      body: { model: opts.model.model_name, max_tokens: 8192, ...(system ? { system } : {}), messages, temperature: opts.temperature ?? 0.7, stream: false },
+    });
+    return { content: extractAnthropicText(data) || data?.output_text || '', usage: extractUsageFromData(data) };
+  }
   const url = `${base}/chat/completions`;
   const data = await vendorFetch({
     url,
@@ -424,8 +499,8 @@ export async function synthesizeSpeech(opts: {
 
 /**
  * 流式文本对话（SSE）。
- * 必须走 WebView 直连 fetch（ai_proxy 返回整体 body，不支持流），
- * 逐块回调 onDelta / onReasoning，返回累计文本。
+ * 桌面端走 Rust `ai_proxy_stream`（部分厂商网关不给浏览器跨域放行，WebView 直连会秒失败）；
+ * 浏览器降级形态直连 fetch。逐块回调 onDelta / onReasoning，返回累计文本。
  */
 export async function chatTextStream(opts: {
   model: OfflineModel;
@@ -437,34 +512,57 @@ export async function chatTextStream(opts: {
 }): Promise<ChatResult> {
   const { model } = opts;
   const base = getApiBase(model);
-  const url = `${base}/chat/completions`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.api_key}` },
-    signal: opts.signal,
-    body: JSON.stringify({
+  const anthropic = model.api_protocol === 'anthropic';
+  const url = anthropic ? `${base}/messages` : `${base}/chat/completions`;
+  const headers: Record<string, string> = anthropic
+    ? { 'Content-Type': 'application/json', 'x-api-key': model.api_key, 'anthropic-version': '2023-06-01' }
+    : { 'Content-Type': 'application/json', Authorization: `Bearer ${model.api_key}` };
+  let bodyStr: string;
+  if (anthropic) {
+    const { system, messages } = splitAnthropicMessages(opts.messages);
+    bodyStr = JSON.stringify({
+      model: model.model_name, max_tokens: 8192, ...(system ? { system } : {}),
+      messages, temperature: opts.temperature ?? 0.7, stream: true,
+    });
+  } else {
+    bodyStr = JSON.stringify({
       model: model.model_name,
       messages: opts.messages.map((m) => ({ role: m.role, content: toOpenAiContent(m.content) })),
       temperature: opts.temperature ?? 0.7,
       stream: true,
-    }),
-  });
-  if (!res.ok || !res.body) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(extractErrorMessage(errText) || `API 请求失败 (${res.status})`);
+    });
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
   let fullContent = '';
   let usage: ChatResult['usage'] = null;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    // SSE 事件以 \n\n 分隔
+  const handleEvent = (parsed: any) => {
+    // 厂商在流内回传错误（HTTP 200 但事件带 error）须如实抛出，避免被当成"空回复"
+    if (parsed?.error) {
+      throw new Error(extractErrorMessage(parsed) || extractErrorMessage(JSON.stringify(parsed)) || 'AI 流式返回错误');
+    }
+    const delta = parsed?.choices?.[0]?.delta?.content
+      || (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta' ? parsed.delta.text || '' : '');
+    const reasoning = parsed?.choices?.[0]?.delta?.reasoning_content || '';
+    if (delta) {
+      fullContent += delta;
+      opts.onDelta?.(delta);
+    }
+    if (reasoning) opts.onReasoning?.(reasoning);
+    if (parsed?.type === 'message_start' && parsed?.message?.usage) {
+      const inTok = Number(parsed.message.usage.input_tokens) || 0;
+      usage = { input_tokens: inTok, output_tokens: 0, total_tokens: inTok };
+    } else if (parsed?.type === 'message_delta' && parsed?.usage) {
+      const outTok = Number(parsed.usage.output_tokens) || 0;
+      const inTok = usage?.input_tokens || 0;
+      usage = { input_tokens: inTok, output_tokens: outTok, total_tokens: inTok + outTok };
+    } else if (parsed?.usage) usage = extractUsageFromData(parsed);
+  };
+
+  // SSE 事件以空行分隔，跨 chunk 截断时缓冲到下一次
+  let buffer = '';
+  const feed = (text: string) => {
+    buffer += text;
     let boundary = buffer.indexOf('\n\n');
     while (boundary !== -1) {
       const block = buffer.slice(0, boundary);
@@ -474,22 +572,79 @@ export async function chatTextStream(opts: {
         if (line.startsWith('data: ')) dataLine = line.slice(6);
       }
       if (dataLine && dataLine !== '[DONE]') {
+        let parsed: any;
         try {
-          const parsed = JSON.parse(dataLine);
-          const delta = parsed?.choices?.[0]?.delta?.content || '';
-          const reasoning = parsed?.choices?.[0]?.delta?.reasoning_content || '';
-          if (delta) {
-            fullContent += delta;
-            opts.onDelta?.(delta);
-          }
-          if (reasoning) opts.onReasoning?.(reasoning);
-          if (parsed?.usage) usage = extractUsageFromData(parsed);
+          parsed = JSON.parse(dataLine);
         } catch {
           // 忽略非 JSON 行
+          boundary = buffer.indexOf('\n\n');
+          continue;
         }
+        handleEvent(parsed);
       }
       boundary = buffer.indexOf('\n\n');
     }
+  };
+
+  if (isTauri()) {
+    const { invoke, Channel } = await import('@tauri-apps/api/core');
+    type AiStreamEvent =
+      | { type: 'chunk'; text?: string }
+      | { type: 'error'; status?: number; body?: string }
+      | { type: 'done' };
+    let streamError: unknown = null;
+    let resolveDone: () => void = () => {};
+    const finished = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const channel = new Channel<AiStreamEvent>();
+    channel.onmessage = (evt) => {
+      if (evt?.type === 'chunk' && evt.text) {
+        try {
+          feed(evt.text);
+        } catch (e) {
+          streamError = streamError ?? e;
+        }
+      } else if (evt?.type === 'error') {
+        let parsed: any = null;
+        try { parsed = JSON.parse(evt.body || ''); } catch { /* 原始文本 */ }
+        streamError = streamError ?? new Error(
+          extractErrorMessage(parsed) || extractErrorMessage(evt.body)
+          || (evt.status ? `API 请求失败 (${evt.status})` : 'AI 流式请求失败'),
+        );
+      } else if (evt?.type === 'done') {
+        resolveDone();
+      }
+    };
+    try {
+      await invoke('ai_proxy_stream', {
+        req: { url, method: 'POST', headers, body: bodyStr },
+        onEvent: channel,
+      });
+    } catch (e) {
+      streamError = streamError ?? e;
+    }
+    // Done 事件先于命令返回投递；若事件队列延迟，给一个短窗口再收尾
+    await Promise.race([finished, new Promise((r) => setTimeout(r, 1000))]);
+    if (streamError) throw streamError;
+    return { content: fullContent, usage };
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    signal: opts.signal,
+    body: bodyStr,
+  });
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(extractErrorMessage(errText) || `API 请求失败 (${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    feed(decoder.decode(value, { stream: true }));
   }
   return { content: fullContent, usage };
 }
@@ -513,20 +668,105 @@ function sizeFromRatio(aspectRatio: string | undefined, minPixels: number): stri
   return `${w}x${h}`;
 }
 
+/** 工程设置图片分辨率 → 目标像素数；未设置/未知回退 1MP（跟随模型默认） */
+const IMAGE_RESOLUTION_PIXELS: Record<string, number> = {
+  '720p': 1280 * 720,
+  '1080p': 1920 * 1080,
+  '2k': 2560 * 1440,
+  '4k': 3840 * 2160,
+};
+function imageMinPixels(resolution: string | undefined): number {
+  return IMAGE_RESOLUTION_PIXELS[(resolution || '').trim().toLowerCase()] ?? 1024 * 1024;
+}
+
+// ==================== 千问 MaaS 媒体接口（DashScope 原生） ====================
+// compatible-mode 只覆盖 OpenAI 文本协议；图片/视频走 DashScope 原生端点（/api/v1/...），
+// 请求/响应结构与 OpenAI 不同，统一在这里转换，上层 generateImage/generateVideo 无感。
+
+const MAAS_IMAGE_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
+const MAAS_VIDEO_SUBMIT_PATH = '/api/v1/services/aigc/video-generation/video-synthesis';
+const MAAS_TASK_PATH = '/api/v1/tasks';
+
+/** DashScope 图像尺寸：星号分隔（如 1664*928）；从 aspectRatio 换算 */
+function maasImageSize(aspectRatio: string | undefined, minPixels: number): string {
+  const wxh = sizeFromRatio(aspectRatio || '1:1', minPixels) || '1024x1024';
+  return wxh.replace('x', '*');
+}
+
+/** DashScope 视频尺寸：按比例与分辨率档位映射（万相常用档位） */
+function maasVideoSize(aspectRatio: string | undefined, resolution: string | undefined): string {
+  const ratio = aspectRatio || '16:9';
+  const tier = (resolution || '720p').toLowerCase();
+  const table: Record<string, Record<string, string>> = {
+    '16:9': { '480p': '832*480', '720p': '1280*720', '1080p': '1920*1080' },
+    '9:16': { '480p': '480*832', '720p': '720*1280', '1080p': '1080*1920' },
+    '1:1': { '480p': '832*832', '720p': '960*960', '1080p': '1280*1280' },
+  };
+  return table[ratio]?.[tier] || table['16:9']['720p'];
+}
+
+/** 千问 MaaS 图像请求体：文生图 + 参考图（多模态生成端点） */
+async function buildMaasImageBody(model: OfflineModel, opts: {
+  prompt: string; refImageUrls?: string[]; aspectRatio?: string; resolution?: string;
+}): Promise<Record<string, unknown>> {
+  const imgs = await resolveImageInputs(opts.refImageUrls, model.model_name);
+  const content: Array<Record<string, unknown>> = [{ text: opts.prompt }];
+  for (const img of imgs) content.push({ image: img });
+  return {
+    model: model.model_name,
+    input: { messages: [{ role: 'user', content }] },
+    parameters: { size: maasImageSize(opts.aspectRatio, imageMinPixels(opts.resolution)), n: 1 },
+  };
+}
+
+/** 从 DashScope 多模态生成响应提取图片地址 */
+function extractMaasImageUrl(data: any): string | null {
+  const content = data?.output?.choices?.[0]?.message?.content;
+  if (Array.isArray(content)) {
+    const hit = content.find((c: any) => c?.image);
+    if (hit?.image) return String(hit.image);
+  }
+  return data?.output?.url || data?.output?.results?.[0]?.url || null;
+}
+
+/** 千问 MaaS 视频提交体（异步任务：文生视频 / 图生视频用 img_url） */
+async function buildMaasVideoBody(model: OfflineModel, opts: {
+  prompt: string; firstFrame?: string; duration?: number; aspectRatio?: string; resolution?: string;
+}): Promise<Record<string, unknown>> {
+  const input: Record<string, unknown> = { prompt: opts.prompt };
+  if (opts.firstFrame) input.img_url = await toArkImageInput(opts.firstFrame);
+  return {
+    model: model.model_name,
+    input,
+    parameters: { size: maasVideoSize(opts.aspectRatio, opts.resolution), duration: opts.duration || 5 },
+  };
+}
+
 export async function generateImage(opts: {
   model: OfflineModel;
   prompt: string;
   refImageUrls?: string[];
   aspectRatio?: string;
+  resolution?: string;
 }): Promise<ImageResult> {
   const base = getApiBase(opts.model);
+  // ---- 千问 MaaS：DashScope 多模态生成（OpenAI 式 /images/generations 在该网关不可用） ----
+  if (isQianwenMaas(opts.model)) {
+    const data = await vendorFetch({
+      url: `${dashscopeRoot(base)}${MAAS_IMAGE_PATH}`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.model.api_key}` },
+      body: await buildMaasImageBody(opts.model, opts),
+    });
+    return { url: extractMaasImageUrl(data), b64: null };
+  }
   const body: Record<string, unknown> = {
     model: opts.model.model_name,
     prompt: opts.prompt,
     response_format: 'url',
     watermark: false,
   };
-  const size = sizeFromRatio(opts.aspectRatio, 1024 * 1024);
+  const size = sizeFromRatio(opts.aspectRatio, imageMinPixels(opts.resolution));
   if (size) body.size = size;
   // 参考图必须转成厂商可读形态：工程资产图都是本地 asset/file 地址，方舟拉不到，原样提交等于没给参考图
   const imgs = await resolveImageInputs(opts.refImageUrls, opts.model.model_name);
@@ -709,6 +949,34 @@ export async function generateVideo(opts: {
   const formatDowngraded = !capability.formats.includes(preferredFormat);
   const effectiveFormat = formatDowngraded ? 'mp4' : preferredFormat;
 
+  // ---- 千问 MaaS：DashScope 异步视频任务（提交 output.task_id → GET /api/v1/tasks/{id}） ----
+  if (isQianwenMaas(model)) {
+    const root = dashscopeRoot(base);
+    const submit = await vendorFetch({
+      url: `${root}${MAAS_VIDEO_SUBMIT_PATH}`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.api_key}`, 'X-DashScope-Async': 'enable' },
+      body: await buildMaasVideoBody(model, opts),
+    });
+    const taskId = submit?.output?.task_id;
+    if (!taskId) throw new Error('千问 MaaS 视频任务提交失败：未返回 task_id');
+    const url = await pollUntilDone(async () => {
+      const q = await vendorFetch({
+        url: `${root}${MAAS_TASK_PATH}/${taskId}`,
+        method: 'GET',
+        headers: { Authorization: `Bearer ${model.api_key}` },
+      });
+      const st = String(q?.output?.task_status || '').toUpperCase();
+      opts.onProgress?.(st === 'RUNNING' ? 55 : st === 'SUCCEEDED' ? 100 : 25);
+      return {
+        status: st === 'SUCCEEDED' ? 'succeeded' : ['FAILED', 'CANCELED', 'CANCELLED', 'UNKNOWN'].includes(st) ? 'failed' : 'running',
+        url: q?.output?.video_url,
+        error: q?.output?.message || q?.message,
+      };
+    });
+    return { url, formatUsed: effectiveFormat, formatDowngraded };
+  }
+
   // ---- 可灵 ----
   if ((model.provider || '').toLowerCase().includes('kling')) {
     const token = await klingAuth(model.api_key);
@@ -801,6 +1069,42 @@ export async function buildVideoTaskPlan(
   const formatDowngraded = !capability.formats.includes(preferredFormat);
   const effectiveFormat = formatDowngraded ? 'mp4' : preferredFormat;
   const staticResult = { formatUsed: effectiveFormat, formatDowngraded };
+
+  // ---- 千问 MaaS：DashScope 异步任务（X-DashScope-Async 提交，轮询 /api/v1/tasks） ----
+  if (isQianwenMaas(model)) {
+    const root = dashscopeRoot(base);
+    const authHeader = `Bearer ${model.api_key}`;
+    const submit: HttpStep = {
+      url: `${root}${MAAS_VIDEO_SUBMIT_PATH}`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeader, 'X-DashScope-Async': 'enable' },
+      body: JSON.stringify(await buildMaasVideoBody(model, opts)),
+    };
+    const poll: PollSpec = {
+      urlTemplate: `${root}${MAAS_TASK_PATH}/{task_id}`,
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      statusPaths: ['output.task_status'],
+      successValues: ['succeeded'],
+      failValues: ['failed', 'canceled', 'cancelled', 'unknown'],
+      errorPaths: ['output.message', 'message'],
+      progressMid: 55,
+      intervalMs: VIDEO_POLL_INTERVAL_MS,
+      maxIntervalMs: VIDEO_POLL_MAX_INTERVAL_MS,
+      timeoutMs: VIDEO_POLL_TIMEOUT_MS,
+    };
+    return {
+      kind: 'video',
+      modelName: model.model_name,
+      staticResult,
+      steps: [{
+        submit,
+        extractTaskIdPaths: ['output.task_id'],
+        poll,
+        extract: { mode: 'media', urlPaths: ['output.video_url'], b64Paths: [], nameHint: 'video', aliases: VIDEO_RESULT_ALIASES },
+      }],
+    };
+  }
 
   // ---- 可灵：Authorization 用 {{KLING_SIGN:<apiKey>}} 标记，由 Rust 注入 Bearer JWT ----
   if ((model.provider || '').toLowerCase().includes('kling')) {
@@ -896,19 +1200,36 @@ async function resolveImageInputs(refImageUrls: string[] | undefined, modelName:
   return resolved.filter((u): u is string => Boolean(u));
 }
 
-/** 构造图片任务步骤（seedream 系）：单请求 + 成品落地；结果字段别名与旧 runImage 一致 */
+/** 构造图片任务步骤：seedream 系走 OpenAI 式 /images/generations；千问 MaaS 走 DashScope 多模态生成 */
 export async function buildImageTaskStep(
   model: OfflineModel,
-  opts: { prompt: string; refImageUrls?: string[]; aspectRatio?: string; nameHint?: string; aliases?: string[] },
+  opts: { prompt: string; refImageUrls?: string[]; aspectRatio?: string; resolution?: string; nameHint?: string; aliases?: string[] },
 ): Promise<TaskStep> {
   const base = getApiBase(model);
+  if (isQianwenMaas(model)) {
+    return {
+      submit: {
+        url: `${dashscopeRoot(base)}${MAAS_IMAGE_PATH}`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.api_key}` },
+        body: JSON.stringify(await buildMaasImageBody(model, opts)),
+      },
+      extract: {
+        mode: 'media',
+        urlPaths: ['output.choices.0.message.content.0.image', 'output.url'],
+        b64Paths: [],
+        nameHint: opts.nameHint || 'frame',
+        aliases: opts.aliases || ['imageUrl', 'image_url', 'first_frame_url', 'firstFrameUrl', 'url'],
+      },
+    };
+  }
   const body: Record<string, unknown> = {
     model: model.model_name,
     prompt: opts.prompt,
     response_format: 'url',
     watermark: false,
   };
-  const size = sizeFromRatio(opts.aspectRatio, 1024 * 1024);
+  const size = sizeFromRatio(opts.aspectRatio, imageMinPixels(opts.resolution));
   if (size) body.size = size;
   const imgs = await resolveImageInputs(opts.refImageUrls, model.model_name);
   if (imgs.length) body.image = imgs;

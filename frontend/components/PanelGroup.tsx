@@ -1,6 +1,5 @@
 import React, {
   createContext,
-  useContext,
   useState,
   useEffect,
   useCallback,
@@ -344,7 +343,6 @@ const PanelGroup: React.FC<PanelGroupProps> = ({
       
       if (collapsed === currentState.collapsed) return prev;
 
-      const collapsedSize = panelInfo.collapsedSize;
       const oldSize = currentState.size;
       
       // 计算释放/需要的空间

@@ -57,7 +57,10 @@ function environment() {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
       if (name === 'react-dom') return { createPortal: (child, target) => jsx('Portal', { children: child, target }) };
-      if (name === '@heroui/react' || name === 'lucide-react') return new Proxy({}, { get: (_, key) => key });
+      if (name === '@heroui/react') return new Proxy({}, { get: (_, key) => key === 'useDisclosure'
+        ? () => ({ isOpen: false, onOpen() {}, onOpenChange() {} })
+        : key });
+      if (name === 'lucide-react') return new Proxy({}, { get: (_, key) => key });
       if (name.includes('/services/')) return mockApi;
       // 本地 API 层依赖的统一异常文案工具：无需真加载，给同名实现即可
       if (name.includes('utils/errorMessage')) return { toErrorMessage: (err) => (err instanceof Error ? err.message : String(err?.message ?? err)) };
@@ -92,7 +95,8 @@ function environment() {
     unmount() { this.hooks.forEach(record => record.cleanup?.()); }
   }
   function mount(file, props) { const wrapper = load(file).default; const element = wrapper(props); const runner = new Runner(element.type, element.props); runner.render(); return runner; }
-  return { load, mount, api, calls, timers };
+  function mountComponent(component, props) { const runner = new Runner(component, props); runner.render(); return runner; }
+  return { load, mount, mountComponent, api, calls, timers };
 }
 const nodes = (node, predicate) => {
   if (!node || typeof node !== 'object') return [];
@@ -119,8 +123,11 @@ for (const type of ['character', 'prop', 'studio', 'environment', 'building', 'c
     assert.ok(p); assert.equal(nodes(runner.tree, node => node.type === 'ContentEditorPanel').length, 1);
     assert.equal(p.props.tabs.some(tab => tab.id === 'prompts'), type === 'costume');
     assert.equal(p.props.tabs.some(tab => tab.id === 'states'), type === 'character');
+    assert.equal(p.props.tabs.some(tab => tab.id === 'references'), type === 'prop');
     assert.equal(p.props.tabs.some(tab => tab.id === 'assembly'), ['scene', 'studio'].includes(type));
-    input(runner, type === 'script' ? '剧本标题' : '名称').props.onValueChange('新名'); runner.render();
+    assert.equal(input(runner, type === 'script' ? '剧本标题' : '名称'), undefined);
+    panel(runner).props.onTitleChange('新名'); runner.render();
+    assert.equal(panel(runner).props.title, '新名');
     const a = handle.flush(), b = handle.flush(); assert.equal(a, b); assert.equal(await a, true); runner.render();
     assert.equal(registrations.length, 1);
     assert.equal(saved.at(-1).id, 7); assert.equal(saved.at(-1).project_id, 9); assert.equal(saved.at(-1).image_url, 'media');
@@ -132,6 +139,86 @@ for (const type of ['character', 'prop', 'studio', 'environment', 'building', 'c
     runner.unmount(); assert.equal(registrations.at(-1), null);
   });
 }
+
+test('角色内容与状态合并单页：无内容标签，角色描述/标签与状态编辑同屏', async () => {
+  const env = environment(); let handle;
+  env.api.fetchCharacter = async () => initial;
+  env.api.fetchCharacterStates = async () => [{ ...initial, character_id: 7, name: '白膜', is_base_model: true }];
+  env.api.fetchCharacterCostumes = async () => ({ costumes: [] });
+  const runner = env.mount(assetFile, { tabId: 'asset-character-7', assetType: 'character', initialData: initial, onClose() {}, editorPortalTarget: {}, onRegisterEditor: value => { handle = value; } });
+  await tick(); runner.render();
+  // 模拟 DOM ref 回调：Portal 宿主在真实浏览器里由 ref 注入，vm 环境需手动触发（含操作栏槽）。
+  const injectRefs = tree => nodes(tree, node => node.type === 'div' && typeof node.props?.ref === 'function').forEach(node => node.props.ref({}));
+  injectRefs(runner.tree); injectRefs(panel(runner).props.actions);
+  runner.render(); await tick(); runner.render();
+  const p = panel(runner);
+  assert.deepEqual(plain(p.props.tabs.map(tab => tab.id)), ['states', 'scenes']);
+  assert.equal(p.props.activeTab, 'states');
+  const stateNode = nodes(runner.tree, node => node.props?.characterId === 7)[0];
+  assert.ok(stateNode, '合并视图必须内嵌状态编辑器');
+  assert.ok(stateNode.props.editorPortalTarget, '状态工作区必须挂进合并视图同屏滚动');
+  assert.equal(stateNode.props.actionsPortalTarget, null, '状态操作已内置于工作区头部');
+  const meta = stateNode.props.characterMeta;
+  assert.ok(nodes(meta, node => node.props?.label === '角色描述').length, '角色描述作为角色分段注入');
+  assert.ok(nodes(meta, node => node.props?.label === '角色标签（逗号分隔）').length, '角色标签作为角色分段注入');
+  const desc = nodes(meta, node => node.props?.label === '角色描述' && typeof node.props.onValueChange === 'function')[0];
+  desc.props.onValueChange('合并后的角色描述'); runner.render();
+  assert.equal(await handle.flush(), true); runner.render();
+  const write = env.calls.find(([name]) => name === 'updateCharacter');
+  assert.equal(write[2].description, '合并后的角色描述');
+  runner.unmount();
+});
+
+test('参考图不再显示启用开关，上传后始终可见删除入口并可删除', async () => {
+  const env = environment();
+  let images = [{ id: 11, asset_type: 'character', asset_id: 7, image_url: 'reference.png', is_enabled: false }];
+  env.api.fetchReferenceImages = async () => images;
+  env.api.deleteReferenceImage = async id => { assert.equal(id, 11); images = []; };
+  const component = env.load('views/AssetsManager/AssetModel/ReferenceImageManager.tsx').default;
+  const runner = env.mountComponent(component, { assetType: 'character', assetId: 7 });
+  await tick(); runner.render();
+  assert.equal(nodes(runner.tree, node => node.type === 'Switch').length, 0);
+  assert.equal(nodes(runner.tree, node => node.props?.children === '使用参考图生成白膜三视图').length, 0);
+  assert.equal(nodes(runner.tree, node => node.props?.['aria-label'] === '禁用参考图').length, 0);
+  const remove = nodes(runner.tree, node => node.props?.['aria-label'] === '删除设定图')[0];
+  assert.ok(remove, '删除按钮必须常驻，不能只在悬停后出现');
+  remove.props.onClick({ stopPropagation() {} });
+  await tick(); runner.render();
+  assert.equal(env.calls.some(([name, id]) => name === 'deleteReferenceImage' && id === 11), true);
+  assert.ok(nodes(runner.tree, node => node.props?.['aria-label'] === '上传角色设定图')[0], '删除后应回到上传态');
+  runner.unmount();
+});
+
+test('角色参考图并入状态编辑器：白膜管理角色图，派生状态管理自己的状态图', async () => {
+  const env = environment();
+  const rows = [
+    { ...initial, character_id: 3, name: '白膜', is_base_model: true },
+    { ...initial, id: 8, character_id: 3, name: '战斗', is_base_model: false },
+  ];
+  env.api.fetchCharacter = async () => initial;
+  env.api.fetchCharacterStates = async () => rows;
+  env.api.fetchCharacterCostumes = async () => ({ costumes: [] });
+  const runner = env.mount(stateFile, { characterId: 3, projectId: 9, editorPortalTarget: {}, actionsPortalTarget: {} });
+  await tick(); runner.render();
+
+  const refsTab = nodes(runner.tree, node => node.type === 'button' && node.props?.children === '参考图')[0];
+  assert.ok(refsTab, '参考图作为独立分段可达');
+  refsTab.props.onClick(); runner.render();
+  let manager = nodes(runner.tree, node => node.type === 'ReferenceImageManager')[0];
+  assert.ok(manager, '状态编辑区内必须直接管理参考图');
+  assert.equal(manager.props.assetType, 'character');
+  assert.equal(manager.props.assetId, 3);
+
+  const rail = nodes(runner.tree, node => node.props?.['aria-label'] === '切换到状态「战斗」')[0];
+  assert.ok(rail, '左栏缩略图必须能一键切换状态');
+  rail.props.onClick(); await tick(); runner.render();
+  manager = nodes(runner.tree, node => node.type === 'ReferenceImageManager')[0];
+  assert.equal(manager.props.assetType, 'character_state');
+  assert.equal(manager.props.assetId, 8);
+  assert.equal(nodes(runner.tree, node => String(node.props?.children ?? '').includes('自动分类')).length, 0, '自动分类芯片属冗余信息');
+  assert.equal(nodes(runner.tree, node => String(node.props?.children ?? '').includes('在下方编辑区修改属性')).length, 0, '预览区重复标题栏应删除');
+  runner.unmount();
+});
 
 test('null 宿主不挂旧表单；undefined 保留独立入口', () => {
   const env = environment();
@@ -161,9 +248,9 @@ test('失败保留草稿、错误和重试，不触发生成，也不允许内�
   const env = environment(); let handle;
   env.api.updateProp = async () => { throw new Error('offline'); };
   const runner = env.mount(assetFile, { tabId: 'asset-prop-7', assetType: 'prop', initialData: initial, onClose() {}, editorPortalTarget: {}, onRegisterEditor: value => { handle = value; } });
-  input(runner, '名称').props.onValueChange('失败稿'); runner.render();
+  panel(runner).props.onTitleChange('失败稿'); runner.render();
   assert.equal(await handle.flush(), false); runner.render();
-  assert.equal(panel(runner).props.status, 'error'); assert.equal(input(runner, '名称').props.value, '失败稿');
+  assert.equal(panel(runner).props.status, 'error'); assert.equal(panel(runner).props.title, '失败稿');
   panel(runner).props.onTabChange('properties'); await tick(); runner.render(); assert.equal(panel(runner).props.activeTab, 'content');
   const button = nodes(panel(runner).props.actions, node => node.props?.children === '生成道具设定图')[0];
   button.props.onPress(); await tick(); assert.equal(env.calls.some(([name]) => name === 'fetch'), false);
@@ -174,9 +261,9 @@ test('两秒自动保存使用最新输入，同目标父级 echo 不重置草�
   const env = environment();
   const props = { tabId: 'asset-prop-7', assetType: 'prop', initialData: initial, onClose() {}, editorPortalTarget: {} };
   const runner = env.mount(assetFile, props);
-  input(runner, '名称').props.onValueChange('自动稿'); runner.render();
+  panel(runner).props.onTitleChange('自动稿'); runner.render();
   runner.props = { ...props, initialData: { ...initial, image_url: 'remote-media' } }; runner.render();
-  assert.equal(input(runner, '名称').props.value, '自动稿');
+  assert.equal(panel(runner).props.title, '自动稿');
   const autosave = [...env.timers.values()].filter(timer => timer.ms === 2000); assert.equal(autosave.length, 1);
   autosave[0].fn(); await tick(); runner.render();
   assert.equal(env.calls.find(([name]) => name === 'updateProp')[2].name, '自动稿'); runner.unmount();
@@ -203,10 +290,10 @@ test('独立资源对象不共享会话或保存回传', async () => {
   env.api.updateProp = async () => wait.promise;
   let firstHandle;
   const a = env.mount(assetFile, { tabId: 'asset-prop-7', assetType: 'prop', initialData: initial, onClose() {}, editorPortalTarget: {}, onRegisterEditor: value => { firstHandle = value; }, onSaved: value => firstSaved.push(value) });
-  input(a, '名称').props.onValueChange('前一个对象'); a.render(); const pending = firstHandle.flush(); await tick(); a.unmount();
+  panel(a).props.onTitleChange('前一个对象'); a.render(); const pending = firstHandle.flush(); await tick(); a.unmount();
   const b = env.mount(assetFile, { tabId: 'asset-prop-8', assetType: 'prop', initialData: { ...initial, id: 8 }, onClose() {}, editorPortalTarget: {}, onSaved: value => secondSaved.push(value) });
   wait.resolve({ name: '前一个对象' }); await pending; b.render();
-  assert.equal(firstSaved.length, 0); assert.equal(secondSaved.length, 0); assert.equal(input(b, '名称').props.value, initial.name); b.unmount();
+  assert.equal(firstSaved.length, 0); assert.equal(secondSaved.length, 0); assert.equal(panel(b).props.title, initial.name); b.unmount();
 });
 
 test('角色状态 body_elements 回填、白名单和分类推断保留', async () => {
@@ -220,6 +307,18 @@ test('角色状态 body_elements 回填、白名单和分类推断保留', async
   assert.equal(session.data.body_elements, '左臂纹身');
 });
 
+test('状态属性变量与工程归属随保存请求提交', async () => {
+  const env = environment(); const { ResourceDraft, normalizeState, statePayload, STATE_FIELDS } = env.load('components/AssetEditor/resourceDraft.ts');
+  const value = normalizeState({ ...initial, name: '雨夜', project_id: 9, custom_attributes: '[{"key":"情绪","value":"紧张"},"湿透"]' });
+  assert.deepEqual(plain(value.custom_attributes), [{ key: '情绪', value: '紧张' }, { key: '湿透', value: '' }], '数组与字符串混存都要归一');
+  const payload = statePayload(value);
+  assert.equal(payload.project_id, 9, '新建/保存状态必须带工程归属，否则会落到当前活动工程');
+  assert.equal(payload.custom_attributes, '[{"key":"情绪","value":"紧张"},{"key":"湿透","value":""}]');
+  const session = new ResourceDraft(value, STATE_FIELDS, async (_, snapshot) => normalizeState(statePayload(snapshot)));
+  session.edit({ description: '状态新描述' }); assert.equal(await session.flush(), true);
+  assert.equal(session.data.custom_attributes.length, 2, '保存回包不能把属性变量冲成字符串或丢失');
+});
+
 test('角色状态单实例 Portal：内部切换失败保留最新草稿与稳定 flush', async () => {
   const env = environment(); let handle; const registrations = [];
   const rows = [{ ...initial, character_id: 3, is_base_model: true, body_elements: '纹身', front_view_url: 'base' }, { ...initial, id: 8, name: '战斗', character_id: 3 }];
@@ -229,18 +328,18 @@ test('角色状态单实例 Portal：内部切换失败保留最新草稿与稳�
   await tick(); runner.render();
   assert.equal(input(runner, '身体元素（纹身、疤痕等）').props.value, '纹身');
   input(runner, '状态描述').props.onValueChange('新描述'); runner.render();
-  const selector = nodes(runner.tree, node => node.props?.label === '角色状态' && typeof node.props.onChange === 'function')[0];
-  assert.ok(selector, '标题行必须有角色状态下拉');
-  selector.props.onChange('8'); await tick(); runner.render();
+  const rail = nodes(runner.tree, node => node.props?.['aria-label'] === '切换到状态「战斗」')[0];
+  assert.ok(rail, '左栏必须提供状态一键切换');
+  rail.props.onClick(); await tick(); runner.render();
   assert.equal(input(runner, '状态描述').props.value, '新描述'); assert.equal(await handle.flush(), false); assert.equal(registrations.length, 1);
-  assert.equal(nodes(runner.tree, node => node.type === 'Portal').length, 2); runner.unmount();
+  assert.equal(nodes(runner.tree, node => node.type === 'Portal').length, 1); runner.unmount();
 });
 
 test('生成前成功 flush，mock 参数绑定对象 ID 且连续点击只启动一次', async () => {
   const env = environment(); const pending = deferred();
   env.api.generateEnvironmentImage = async () => pending.promise;
   const runner = env.mount(assetFile, { tabId: 'asset-environment-7', assetType: 'environment', initialData: initial, onClose() {}, editorPortalTarget: {} });
-  input(runner, '名称').props.onValueChange('生成前草稿'); runner.render();
+  panel(runner).props.onTitleChange('生成前草稿'); runner.render();
   const generate = nodes(panel(runner).props.actions, node => node.props?.children === '生成环境背面图')[0];
   generate.props.onPress(); generate.props.onPress(); await tick();
   const relevant = env.calls.filter(([name]) => ['updateEnvironment', 'generateEnvironmentImage'].includes(name));
@@ -253,7 +352,7 @@ test('服装生成中阻止破坏性的全量 PUT，保留失败草稿', async (
   const env = environment(); let handle;
   env.api.fetchCostume = async () => ({ ...initial, generation_status: 'generating' });
   const runner = env.mount(assetFile, { tabId: 'asset-costume-7', assetType: 'costume', initialData: initial, onClose() {}, editorPortalTarget: {}, onRegisterEditor: value => { handle = value; } });
-  input(runner, '名称').props.onValueChange('新服装'); runner.render();
+  panel(runner).props.onTitleChange('新服装'); runner.render();
   assert.equal(await handle.flush(), false); assert.equal(env.calls.some(([name]) => name === 'updateCostume'), false); runner.unmount();
 });
 
@@ -282,6 +381,42 @@ test('白膜生成失败：预览区摊开失败原因并给出可点的「重�
   runner.unmount();
 });
 
+test('过期但三视图齐备的白膜恢复为完成，不误报失败或缺失', async () => {
+  const env = environment();
+  const stale = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const rows = [{ ...initial, character_id: 3, name: '白膜', is_base_model: true, image_url: 'front.png',
+    front_view_url: 'front.png', side_view_url: 'side.png', back_view_url: 'back.png',
+    generation_status: 'generating', generation_error: null, created_at: stale, updated_at: stale }];
+  env.api.fetchCharacter = async () => ({ ...initial, image_url: 'role.png' });
+  env.api.fetchCharacterStates = async () => rows;
+  env.api.fetchCharacterCostumes = async () => ({ costumes: [] });
+  const runner = env.mount(stateFile, { characterId: 3, projectId: 9, editorPortalTarget: {}, actionsPortalTarget: {} });
+  await tick(); runner.render();
+
+  assert.ok(nodes(runner.tree, node => node.props?.['aria-label'] === '基于白膜新建')[0], '三图齐备应恢复为可派生状态的基础层');
+  assert.equal(nodes(runner.tree, node => node.props?.role === 'alert' && label(node).includes('还缺'))[0], undefined, '齐备白膜不能显示缺失视图');
+  assert.equal(button(runner, '重新生成白膜三视图'), undefined, '任务收尾丢失不能把已完成白膜变成失败重试');
+  runner.unmount();
+});
+
+test('过期且确实缺视图的白膜仍标记失败，并指出缺少哪一面', async () => {
+  const env = environment();
+  const stale = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const rows = [{ ...initial, character_id: 3, name: '白膜', is_base_model: true, image_url: 'front.png',
+    front_view_url: 'front.png', side_view_url: '', back_view_url: 'back.png',
+    generation_status: 'generating', generation_error: null, created_at: stale, updated_at: stale }];
+  env.api.fetchCharacter = async () => ({ ...initial, image_url: 'role.png' });
+  env.api.fetchCharacterStates = async () => rows;
+  env.api.fetchCharacterCostumes = async () => ({ costumes: [] });
+  const runner = env.mount(stateFile, { characterId: 3, projectId: 9, editorPortalTarget: {}, actionsPortalTarget: {} });
+  await tick(); runner.render();
+
+  const alert = nodes(runner.tree, node => node.props?.role === 'alert' && label(node).includes('还缺侧面'))[0];
+  assert.ok(alert, '过期缺图任务必须保留失败提示并明确缺失视图');
+  assert.ok(button(runner, '重新生成白膜三视图'), '过期缺图任务必须允许重试');
+  runner.unmount();
+});
+
 test('白膜只缺部分视图：只补生成缺的那一张，保留已生成的好图', async () => {
   const env = environment();
   const rows = [{ ...initial, character_id: 3, name: '白膜', is_base_model: true, image_url: 'front.png',
@@ -299,5 +434,50 @@ test('白膜只缺部分视图：只补生成缺的那一张，保留已生成�
   assert.equal(submitted.length, 1);
   assert.deepEqual(plain(submitted[0][3].regenerateOnly), ['back'], '只重做缺的背面，不能再把三张全重生成');
   assert.ok(button(runner, '生成白膜三视图'), '主按钮仍保留整套重做入口');
+  runner.unmount();
+});
+
+test('基于白膜新建状态：默认名称可用，属性变量与工程归属随保存/生成提交', async () => {
+  const env = environment();
+  const rows = [{ ...initial, id: 7, character_id: 3, name: '白膜', is_base_model: true, appearance: '四十岁男人',
+    front_view_url: 'front.png', side_view_url: 'side.png', back_view_url: 'back.png', generation_status: 'completed' }];
+  env.api.fetchCharacter = async () => ({ id: 3, project_id: 9, name: '何守方' });
+  env.api.fetchCharacterStates = async () => rows;
+  env.api.fetchCharacterCostumes = async () => ({ costumes: [] });
+  env.api.createCharacterState = async (id, payload) => ({ ...payload, id: 11, character_id: id });
+  const runner = env.mount(stateFile, { characterId: 3, projectId: 9, editorPortalTarget: {}, actionsPortalTarget: {} });
+  await tick(); runner.render();
+
+  const create = nodes(runner.tree, node => node.type === 'Button' && node.props?.['aria-label'] === '基于白膜新建')[0];
+  assert.ok(create, '白膜就绪后必须能新建状态');
+  create.props.onPress(); await tick(); runner.render();
+
+  const name = nodes(runner.tree, node => node.props?.['aria-label'] === '状态名称')[0];
+  assert.equal(name.props.value, '新状态', '默认名称要能直接保存/生成，不能被空名称卡住');
+
+  const actTab = nodes(runner.tree, node => node.type === 'button' && node.props?.children === '表演')[0];
+  assert.ok(actTab, '新状态必须能进入表演分段添加属性');
+  actTab.props.onClick(); runner.render();
+  const attribute = nodes(runner.tree, node => node.props?.['aria-label'] === '添加属性变量')[0];
+  assert.ok(attribute, '表演分段必须提供自定义属性变量输入');
+  attribute.props.onChange({ target: { value: '情绪=紧张' } }); runner.render();
+  nodes(runner.tree, node => node.props?.['aria-label'] === '添加属性变量')[0]
+    .props.onKeyDown({ key: 'Enter', preventDefault() {} }); runner.render();
+  assert.ok(nodes(runner.tree, node => String(node.props?.children ?? '').includes('情绪：紧张')).length, '属性变量要以芯片展示');
+
+  const generate = button(runner, '生成三视图');
+  assert.ok(generate && !generate.props.isDisabled, '新状态保存后即可生成三视图');
+  generate.props.onPress(); await tick(); await tick(); runner.render();
+
+  const written = env.calls.filter(([name]) => name === 'createCharacterState');
+  assert.equal(written.length, 1);
+  assert.equal(written[0][2].project_id, 9, '新建状态必须提交工程归属，不能落到当前活动工程');
+  assert.equal(written[0][2].name, '新状态');
+  assert.ok(JSON.parse(written[0][2].custom_attributes).some(item => item.key === '情绪' && item.value === '紧张'),
+    '属性变量必须随新建状态入库');
+  const generated = env.calls.filter(([name]) => name === 'generateCharacterStateViews');
+  assert.equal(generated.length, 1);
+  assert.equal(generated[0][1], 3); assert.equal(generated[0][2], 11);
+  assert.equal(generated[0][3].project_id, 9, '出图请求也要带工程归属');
   runner.unmount();
 });

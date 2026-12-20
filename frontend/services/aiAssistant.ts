@@ -71,10 +71,8 @@ export async function cancelSession(sessionId: number): Promise<{ success: true;
 
 /**
  * 判断模型是否支持 AI 助手长任务（agent 直接执行）
- * 与后端 aiAssistantRoutes 的能力判定对齐：
- *  - 显式 supports_tool_calling 为真；或
- *  - 分类为 TEXT/MULTIMODAL 且 provider 命中已知支持 function calling 的厂商。
- * 桌面端本地拦截层已能独立执行动作，不再以「离线模式」禁用长任务。
+ * 桌面端由前端编排层解析 [SUGGESTIONS] 文本协议并执行动作，不依赖厂商原生 function calling，
+ * 因此 TEXT/MULTIMODAL 模型一律可走 agent 循环；显式 supports_tool_calling 仅作兼容保留。
  */
 export function isLongTaskCapable(
   model:
@@ -91,6 +89,5 @@ export function isLongTaskCapable(
     String(st) === '1';
   const category = String(model.category || '').toUpperCase();
   const isToolCapableCategory = category === 'TEXT' || category === 'MULTIMODAL';
-  const isToolCapableProvider = /deepseek|doubao|ark|openai|volcengine/i.test(model.provider || '');
-  return supportsToolCalling || (isToolCapableCategory && isToolCapableProvider);
+  return supportsToolCalling || isToolCapableCategory;
 }

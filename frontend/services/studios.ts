@@ -29,6 +29,12 @@ export interface Studio {
   nine_grid_image_url?: string | null;
   /** 九宫组装图生成状态 */
   nine_grid_generation_status?: 'pending' | 'generating' | 'completed' | 'failed';
+  /** 九宫格按行优先拆分出的 9 张单格图 URL（index 0=左上 … 8=右下） */
+  nine_grid_tiles?: string[] | null;
+  /** 九宫格拆分状态 */
+  nine_grid_split_status?: 'pending' | 'completed' | 'failed';
+  /** 智能体/用户选定的场景图（出图门禁与参考优先使用；空则表示未选） */
+  scene_image_url?: string | null;
 }
 
 /** 影棚内建筑关联项：在 Building 基础上附带影棚侧的视图偏好 */
@@ -111,6 +117,7 @@ export async function updateStudio(id: number, payload: {
   name?: string;
   description?: string | null;
   coverImageUrl?: string | null;
+  sceneImageUrl?: string | null;
   sortOrder?: number;
 }): Promise<Studio> {
   const resp = await fetch(`/api/studios/${id}`, {

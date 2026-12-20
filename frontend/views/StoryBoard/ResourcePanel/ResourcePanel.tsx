@@ -305,7 +305,6 @@ const ResourcePanel: React.FC<ResourcePanelProps & {
     isGenerating,
     generatedPrompts,
     isViewsModalOpen,
-    useReferenceImages,
     referenceImageCount,
     handleGenerateViews,
     closeViewsModal
@@ -345,7 +344,7 @@ const ResourcePanel: React.FC<ResourcePanelProps & {
   // === 角色详情回调 ===
   const handleDeleteCharacter = async (characterId: number) => {
     try {
-      await deleteCharacter(characterId);
+      await deleteCharacter(characterId, projectId);
       showToast('角色已删除', 'success');
       await loadCharacters();
     } catch (error) {
@@ -391,7 +390,7 @@ const ResourcePanel: React.FC<ResourcePanelProps & {
       }));
 
       // 3. 删除角色本身
-      await deleteCharacter(character.id);
+      await deleteCharacter(character.id, projectId);
       showToast('角色已删除', 'success');
       await loadCharacters();
     } catch (error) {
@@ -916,7 +915,6 @@ const ResourcePanel: React.FC<ResourcePanelProps & {
         imageModel={effectiveImageModel}
         textModel={textModel}
         imageAspectRatio={effectiveImageAspectRatio}
-        useReferenceImages={useReferenceImages}
         referenceImageCount={referenceImageCount}
       />
 

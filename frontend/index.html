@@ -10,7 +10,6 @@
       (function () {
         try {
           var saved = localStorage.getItem('nanostory-theme') || 'dark';
-          if (saved === 'system') saved = 'night-light'; // 旧值迁移
           var actual = saved;
           if (saved === 'night-light') {
             // 夜间模式状态要经 IPC 异步读取，首屏用上次解析结果兜底，无缓存时按深色

@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Zap, Check, ArrowRight, Star, Crown, Sparkles } from 'lucide-react';
+import { X, Zap, Check, ArrowRight, Star } from 'lucide-react';
 
 interface UpgradePromptProps {
   isOpen: boolean;

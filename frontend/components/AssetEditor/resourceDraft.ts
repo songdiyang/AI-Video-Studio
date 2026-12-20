@@ -16,7 +16,9 @@ export const ASSET_FIELDS: Record<string, readonly string[]> = {
 export const STATE_FIELDS = ['name', 'description', 'appearance', 'personality', 'outfit', 'age_stage', 'hairstyle',
   'accessories', 'body_elements', 'held_props', 'state_category', 'tags', 'costume_id', 'voice_config',
   // 状态快捷参数：由编辑器预设芯片写入，后端拼装进状态提示词
-  'expression', 'pose', 'lighting', 'time_of_day', 'weather', 'prompt_extra'] as const;
+  'expression', 'pose', 'lighting', 'time_of_day', 'weather', 'prompt_extra',
+  // 用户自由添加的属性变量（数组 ↔ JSON 字符串）
+  'custom_attributes'] as const;
 const ALIASES: Record<string, Record<string, string>> = {
   environment: { timeOfDay: 'time_of_day', terrainType: 'terrain_type' },
   building: { interiorExterior: 'interior_exterior', structureType: 'structure_type' },
@@ -41,23 +43,41 @@ export function assetSavedData(type: string, data: ResourceData): ResourceData {
 export function pickResourceFields(data: ResourceData, fields: readonly string[]): ResourceData {
   return Object.fromEntries(fields.filter(key => data[key] !== undefined).map(key => [key, data[key]]));
 }
+/** 属性变量：字符串/对象混存都能落到 {key,value}，空值丢弃。 */
+export function normalizeAttributes(value: unknown): { key: string; value: string }[] {
+  let source: unknown = value;
+  if (typeof value === 'string') {
+    try { source = JSON.parse(value); } catch { return []; }
+  }
+  if (!Array.isArray(source)) return [];
+  return source
+    .map(item => typeof item === 'string'
+      ? { key: item.trim(), value: '' }
+      : { key: String(item?.key ?? '').trim(), value: String(item?.value ?? '').trim() })
+    .filter(item => item.key || item.value);
+}
 export function normalizeState(source: ResourceData): ResourceData {
   const data: ResourceData = { ...source, body_elements: source.body_elements || '' };
   if (typeof data.voice_config === 'string') {
     try { data.voice_config = JSON.parse(data.voice_config); } catch { /* 不清空无法解析的已有配置 */ }
   }
+  data.custom_attributes = normalizeAttributes(data.custom_attributes);
   return data;
 }
 export function statePayload(data: ResourceData): ResourceData {
   const result = pickResourceFields(data, STATE_FIELDS);
   if (!result.name?.trim()) throw new Error('状态名称不能为空');
   result.name = result.name.trim();
+  // 本地路由靠 project_id 定位工程文档：缺了它会静默落到“当前活动工程”，
+  // 在非活动工程里编辑角色时，新建/保存的状态就会写错工程。
+  if (data.project_id) result.project_id = data.project_id;
   const cats = [];
   if (result.costume_id || result.outfit) cats.push('costume');
   if (result.body_elements) cats.push('effect');
   result.state_category = cats.length ? cats : ['daily'];
   if (Array.isArray(result.tags)) result.tags = JSON.stringify(result.tags);
   else if (typeof result.tags !== 'string') result.tags = '[]';
+  result.custom_attributes = JSON.stringify(normalizeAttributes(result.custom_attributes));
   return result;
 }
 

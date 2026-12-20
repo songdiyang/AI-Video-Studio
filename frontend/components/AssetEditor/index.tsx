@@ -4,7 +4,7 @@ import { Button, Input, Textarea, Select, SelectItem } from '@heroui/react';
 import { FileText, Layers, Image as ImageIcon, Camera, Wand2, Trash2 } from 'lucide-react';
 import ContentEditorPanel, { type EmbeddedEditorProps, type EditorSessionHandle, type EditorSaveStatus } from '../ContentEditorPanel';
 import AssetSceneRelations from '../AssetSceneRelations';
-import { updateCharacter, updateScene, updateProp, updatePropStyleConfig, updateCharacterUseReferenceImages } from '../../services/assets';
+import { updateCharacter, updateScene, updateProp, updatePropStyleConfig } from '../../services/assets';
 import { updateScript } from '../../services/scripts';
 import { updateCostume, fetchCostume, COSTUME_CATEGORIES } from '../../services/costumes';
 import { updateEnvironment, generateEnvironmentImage, deleteEnvironment, getEnvironment, listEnvironments, type Environment } from '../../services/environments';
@@ -48,7 +48,7 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
   const assetId = Number(initialData?.id ?? tabId.split('-').at(-1));
   const embedded = editorPortalTarget !== undefined;
   const kind = LABELS[assetType] || '资源';
-  const [activeTab, setActiveTab] = useState('content');
+  const [activeTab, setActiveTab] = useState(assetType === 'character' ? 'states' : 'content');
   const [session] = useState(() => new ResourceDraft(
     { ...normalizeAsset(assetType, initialData), id: assetId, project_id: initialData?.project_id },
     ASSET_FIELDS[assetType] || [],
@@ -240,7 +240,7 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
   const switchTab = async (tab: string) => { if (tab === activeTab) return; if (await flush() && alive.current) setActiveTab(tab); };
   const field = (key: string, label: string, multiline = false) => (
     <div key={key} className={multiline ? 'content-editor-field content-editor-full-width' : 'content-editor-field'}>
-      {multiline ? <Textarea size="sm" variant="flat" labelPlacement="outside" classNames={ASSET_FIELD_CLASS_NAMES} label={label} value={formData[key] ?? ''} onValueChange={value => session.edit({ [key]: value })} minRows={3} />
+      {multiline ? <Textarea size="sm" variant="flat" labelPlacement="outside" classNames={ASSET_FIELD_CLASS_NAMES} label={label} value={formData[key] ?? ''} onValueChange={value => session.edit({ [key]: value })} minRows={2} />
         : <Input size="sm" variant="flat" labelPlacement="outside" classNames={ASSET_FIELD_CLASS_NAMES} label={label} value={formData[key] ?? ''} onValueChange={value => session.edit({ [key]: value })} />}
     </div>
   );
@@ -286,15 +286,16 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
     </div>;
   };
   useEffect(() => {
-    // 角色「属性」已并入状态编辑；热更新或旧会话停留在该标签时自动落到角色状态。
-    if (assetType === 'character' && activeTab === 'properties') setActiveTab('states');
+    // 角色内容与状态已合并为单页；热更新或旧会话停留在旧标签时自动落到合并视图。
+    if (assetType === 'character' && (activeTab === 'properties' || activeTab === 'content')) setActiveTab('states');
   }, [assetType, activeTab]);
-  const tabs = [{ id: 'content', label: '内容', icon: <FileText size={13} /> }];
+  const tabs = assetType === 'character'
+    ? [{ id: 'states', label: '角色', icon: <Layers size={13} /> }]
+    : [{ id: 'content', label: '内容', icon: <FileText size={13} /> }];
   if (!['script', 'studio', 'character'].includes(assetType)) tabs.push({ id: 'properties', label: '属性', icon: <Layers size={13} /> });
   if (assetType === 'costume') tabs.push({ id: 'prompts', label: '提示词', icon: <Wand2 size={13} /> });
-  if (assetType === 'character') tabs.push({ id: 'states', label: '角色状态', icon: <Layers size={13} /> });
   if (assetType === 'scene' || assetType === 'studio') tabs.push({ id: 'assembly', label: '组装', icon: <Layers size={13} /> });
-  if (assetType === 'character' || assetType === 'prop') tabs.push({ id: 'references', label: '参考图', icon: <ImageIcon size={13} /> });
+  if (assetType === 'prop') tabs.push({ id: 'references', label: '参考图', icon: <ImageIcon size={13} /> });
   if (assetType !== 'script') tabs.push({ id: 'scenes', label: '关联分镜', icon: <Camera size={13} /> });
   const canGenerate = ['prop', 'environment', 'building', 'scene', 'studio'].includes(assetType);
   const generating = formData.generation_status === 'generating' || studioDetail?.studio.nine_grid_generation_status === 'generating';
@@ -312,21 +313,19 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
   </>;
   const status = session.status === 'error' || stateStatus === 'error' ? 'error' : session.status === 'saving' || stateStatus === 'saving' ? 'saving'
     : session.dirty || stateStatus === 'dirty' ? 'dirty' : session.status === 'saved' || stateStatus === 'saved' ? 'saved' : 'idle';
-  const panel = <ContentEditorPanel title={activeTab === 'states' ? `${formData.name || '未命名'} · ${stateTitle || '角色状态'}` : formData.name || '未命名'} kind={kind}
-    onTitleChange={activeTab === 'content' ? (next: string) => session.edit({ name: next }) : undefined}
+  const panel = <ContentEditorPanel title={formData.name || '未命名'} kind={kind}
+    onTitleChange={activeTab === 'content' || (assetType === 'character' && activeTab === 'states') ? (next: string) => session.edit({ name: next }) : undefined}
     tabs={tabs} activeTab={activeTab} onTabChange={tab => { void switchTab(tab); }} status={status} onSave={flush} actions={actions}>
     <style>{'@container content-editor (max-width: 639px) { .resource-editor-prop-style .grid-cols-2 { grid-template-columns: minmax(0, 1fr); } }'}</style>
     {session.error && <p role="alert" className="text-danger text-xs mb-2">{session.error}；草稿已保留，可重试保存。</p>}
     {stateStatus === 'error' && activeTab !== 'states' && <p role="alert" className="text-danger text-xs mb-2">角色状态「{stateTitle}」保存失败，草稿已保留。<Button size="sm" onPress={() => setActiveTab('states')}>查看状态草稿</Button></p>}
     {generationError && <p role="alert" className="text-danger text-xs mb-2">{generationError}</p>}
-    {activeTab === 'content' && <div className="content-editor-fields">{field('name', assetType === 'script' ? '剧本标题' : '名称')}{field(assetType === 'script' ? 'content' : 'description', assetType === 'script' ? '剧本正文' : '描述', true)}</div>}
+    {activeTab === 'content' && <div className="content-editor-fields">{field(assetType === 'script' ? 'content' : 'description', assetType === 'script' ? '剧本正文' : '描述', true)}</div>}
     {activeTab === 'properties' && renderProperties()}
     {activeTab === 'prompts' && <div className="content-editor-fields">{field('outfit_prompt', '服装提示词', true)}</div>}
-    <div ref={setStateFieldsTarget} hidden={activeTab !== 'states'} />
+    <div ref={setStateFieldsTarget} className="h-full min-h-0" hidden={activeTab !== 'states'} />
     {activeTab === 'assembly' && renderAssembly()}
-    {activeTab === 'references' && (assetType === 'character' || assetType === 'prop') && <ReferenceImageManager assetType={assetType} assetId={assetId}
-      showGlobalToggle={assetType === 'character'} globalEnabled={formData.use_reference_images !== false}
-      onGlobalEnabledChange={enabled => { void runOperation(async () => { await updateCharacterUseReferenceImages(assetId, enabled); publishMedia({ use_reference_images: enabled }); }); }} />}
+    {activeTab === 'references' && assetType === 'prop' && <ReferenceImageManager assetType="prop" assetId={assetId} />}
     {activeTab === 'scenes' && <AssetSceneRelations scenes={scenes} assetType={assetType} assetId={assetId} assetName={formData.name || ''}
       onSelectScene={id => { void flush().then(ok => { if (!ok || !alive.current) return; if (callbacks.current.onSelectScene) callbacks.current.onSelectScene(id); else window.dispatchEvent(new CustomEvent('openSceneTab', { detail: { sceneId: id } })); }); }} />}
   </ContentEditorPanel>;
@@ -336,20 +335,24 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
   const previews = images.filter(([key]) => formData[key]).map(([key, label]) => ({ src: formData[key] as string, alt: `${formData.name} · ${label}` }));
   if (studioDetail?.studio.nine_grid_image_url) previews.unshift({ src: studioDetail.studio.nine_grid_image_url, alt: `${formData.name} · 九宫组装图` });
   if (!previews.length && formData.cover_image_url) previews.push({ src: formData.cover_image_url, alt: formData.name });
+  const characterMeta = <div className="content-editor-fields">
+    {field('description', '角色描述', true)}
+    {field('tags', '角色标签（逗号分隔）')}
+  </div>;
   return <div className="flex flex-col h-full min-h-0 bg-(--bg-app) text-(--text-primary)">
     {!embedded && <header className="flex justify-between p-3 border-b border-(--border-color)"><span>{formData.name || '未命名'} · {kind}</span><Button size="sm" onPress={() => { void flush().then(ok => { if (ok && alive.current) callbacks.current.onClose(); }); }}>保存并关闭</Button></header>}
-    <div className={embedded ? 'flex-1 min-h-0 overflow-auto p-3' : 'shrink-0 max-h-[45%] overflow-auto p-3'}>
+    {assetType === 'character' && <CharacterStateEditor characterId={assetId} projectId={formData.project_id || null}
+      editorPortalTarget={stateFieldsTarget} actionsPortalTarget={null} characterMeta={characterMeta} onRegisterEditor={registerStateEditor}
+      onEditorStatusChange={stateStatusChange} beforeGenerate={flushAsset}
+      onStateActivated={state => publishMedia({ image_url: state.image_url || state.front_view_url || session.data.image_url })} />}
+    {assetType !== 'character' && <div className={embedded ? 'flex-1 min-h-0 overflow-auto p-3' : 'shrink-0 max-h-[45%] overflow-auto p-3'}>
       {loadError && <p role="alert" className="text-warning text-xs">{loadError}<Button size="sm" onPress={() => { void refresh(); }}>重试加载</Button></p>}
-      {assetType === 'character' ? <CharacterStateEditor characterId={assetId} projectId={formData.project_id || null}
-        editorPortalTarget={stateFieldsTarget} actionsPortalTarget={stateActionsTarget} onRegisterEditor={registerStateEditor}
-        onEditorStatusChange={stateStatusChange} beforeGenerate={flushAsset}
-        onStateActivated={state => publishMedia({ image_url: state.image_url || state.front_view_url || session.data.image_url })} />
-        : assetType === 'script' ? <article className="whitespace-pre-wrap text-sm text-(--text-secondary)">{formData.content || '暂无剧本内容'}</article>
-          : previews.length ? <div className="flex flex-wrap gap-3 justify-center">{previews.map((slide, index) => <button type="button" key={`${slide.src}:${index}`} className="min-w-0 rounded-xl overflow-hidden bg-(--bg-card) shadow-sm" onClick={() => openPreview(previews, index)}>
-            <img src={slide.src} alt={slide.alt} className="max-h-72 max-w-full object-contain" /><p className="text-xs p-1">{slide.alt}</p></button>)}</div>
-            : <div className="min-h-40 flex flex-col items-center justify-center text-(--text-muted)"><ImageIcon size={32} /><p className="text-xs mt-2">暂无{kind}预览图</p>{assetType === 'costume' && <p className="text-xs">可在资源面板生成服装设定图</p>}</div>}
+      {assetType === 'script' ? <article className="whitespace-pre-wrap text-sm text-(--text-secondary)">{formData.content || '暂无剧本内容'}</article>
+        : previews.length ? <div className="flex flex-wrap gap-3 justify-center">{previews.map((slide, index) => <button type="button" key={`${slide.src}:${index}`} className="min-w-0 rounded-xl overflow-hidden bg-(--bg-card) shadow-sm" onClick={() => openPreview(previews, index)}>
+          <img src={slide.src} alt={slide.alt} className="max-h-72 max-w-full object-contain" /><p className="text-xs p-1">{slide.alt}</p></button>)}</div>
+          : <div className="min-h-40 flex flex-col items-center justify-center text-(--text-muted)"><ImageIcon size={32} /><p className="text-xs mt-2">暂无{kind}预览图</p>{assetType === 'costume' && <p className="text-xs">可在资源面板生成服装设定图</p>}</div>}
       {generating && <p role="status" className="text-xs text-(--accent) mt-2">图片生成中，可刷新查看状态</p>}
-    </div>
+    </div>}
     {embedded ? (editorPortalTarget ? createPortal(panel, editorPortalTarget) : null) : <div className="flex-1 min-h-0">{panel}</div>}
   </div>;
 };

@@ -136,6 +136,7 @@ export async function startBaseModelGeneration(
   }
   const { state, created } = await ensureBaseModelState(characterId, { projectId: opts.projectId, character, states });
   const started = await generateCharacterStateViews(characterId, state.id, {
+    ...(opts.projectId ? { project_id: opts.projectId } : {}),
     imageModel: opts.imageModel,
     textModel: opts.textModel,
     // 只补缺失视图时交给服务层按视图重做；其余情况整套重做

@@ -5,6 +5,8 @@ import { WorkflowJob } from '../../hooks/useWorkflow';
 import { StoryboardScene } from './useSceneManager';
 import { CameraGenerateParams, PaintGenerateParams, SketchGenerateParams } from './MagicSpace';
 import { toErrorMessage } from '../../utils/errorMessage';
+import { estimateShotDuration } from '../../services/sceneDialogues';
+import { getVideoModelCapabilities } from '../../services/localAI';
 
 interface UseSceneGenerationOptions {
   projectId: number | null;
@@ -14,6 +16,7 @@ interface UseSceneGenerationOptions {
   setScenes: Dispatch<SetStateAction<StoryboardScene[]>>;
   imageModel: string;
   imageAspectRatio: string;
+  imageResolution?: string;
   textModel: string;
   videoModel: string;
   videoAspectRatio: string;
@@ -121,6 +124,7 @@ export function useSceneGeneration({
   setScenes,
   imageModel,
   imageAspectRatio,
+  imageResolution,
   textModel,
   videoModel,
   videoAspectRatio,
@@ -259,7 +263,8 @@ export function useSceneGeneration({
         episodeNumber,
         storyboardIndex: sceneIdx + 1,
         isRegenerate: !!(scene.startFrame || scene.imageUrl),
-        aspectRatio: imageAspectRatio
+        aspectRatio: imageAspectRatio,
+        resolution: imageResolution
       };
 
       if (!imageAspectRatio) {
@@ -327,8 +332,27 @@ export function useSceneGeneration({
     if (!videoAspectRatio) {
       return { success: false, error: '当前视频模型未配置可用长宽比' };
     }
-    // 时长由分镜设置决定，使用分镜自身的 duration
-    const sceneDuration = scene.duration || 3;
+    // 时长按分镜当前的台词/旁白与动作节奏复算，并尊重用户已设置更长的时长；
+    // 再按所选视频模型的能力范围钳制（部分模型最短 5s、最长 10-12s）。
+    const capability = getVideoModelCapabilities(videoModel);
+    const computed = estimateShotDuration({
+      dialogues: scene.dialogues,
+      dialogue: scene.dialogue,
+      voiceover: scene.voiceover,
+      description: scene.baseDescription || scene.description,
+      hasAction: scene.hasAction,
+      cameraMovement: scene.cameraMovement,
+    }, { min: capability.minDuration, max: capability.maxDuration });
+    const sceneDuration = Math.max(scene.duration || 0, computed);
+    if (sceneDuration !== scene.duration) {
+      // 自动延长后同步到分镜（状态 + 落盘），保证界面时长与实际生成一致
+      setScenes((prev) => prev.map((s) => (s.id === id ? { ...s, duration: sceneDuration } : s)));
+      void fetch(`/api/storyboards/${id}/content`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ duration: sceneDuration }),
+      }).catch(() => {});
+    }
     try {
       const jobId = await runTask(`vid_${id}`, 'scene_video', {
         storyboardId: id,

@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { Button, Input, Select, SelectItem, Slider } from '@heroui/react';
-import { Type, Bold, AlignCenter } from 'lucide-react';
+import { Type, Bold } from 'lucide-react';
 import type { SubtitleStyle, SubtitleItem } from '../types';
 
 interface SubtitleStylePanelProps {

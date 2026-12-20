@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, AlertTriangle, Brain, Star, TrendingUp, TrendingDown, Lightbulb, MessageSquare, ChevronDown, Loader2, Circle } from 'lucide-react';
+import { Check, AlertTriangle, Brain, TrendingUp, TrendingDown, Lightbulb, MessageSquare, ChevronDown, Loader2, Circle } from 'lucide-react';
 import MediaAttachment from './MediaAttachment';
 import TaskProgressCard from './TaskProgressCard';
 import { useLanguage } from '../../contexts/LanguageContext';

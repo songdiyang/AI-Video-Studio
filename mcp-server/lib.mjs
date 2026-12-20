@@ -33,6 +33,8 @@ export const DOCS = {
   studios: { file: 'studios.json', listKey: 'items' },
   environments: { file: 'environments.json', listKey: 'items' },
   characterStates: { file: 'character_states.json', listKey: 'items' },
+  costumes: { file: 'costumes.json', listKey: 'items' },
+  referenceImages: { file: 'reference_images.json', listKey: 'items' },
   settings: { file: 'project_settings.json', listKey: null },
 };
 
@@ -190,6 +192,7 @@ export function projectSummary(projectPath) {
       scripts: count('scripts'),
       scenes: count('storyboards'),
       characters: count('characters'),
+      character_states: count('characterStates'),
       props: count('props'),
       studios: count('studios'),
       environments: count('environments'),
@@ -317,14 +320,56 @@ export function assertInsideProject(projectPath, candidate) {
 }
 
 /** 台词数组清洗：一行一个说话人（与智能体 update_scene_dialogues 同口径） */
+const SPEAKER_PREFIX_RE = /(^|[\s。！？；，、”""])\s*[\u4e00-\u9fa5A-Za-z0-9·_]{1,6}(?:[（(][^）)\n]{0,12}[)）])?\s*[:：]/;
+
 export function cleanDialogues(input) {
   if (!Array.isArray(input)) throw new Error('dialogues 必须是数组');
   return input.map((d) => {
     if (!d || typeof d !== 'object') throw new Error('dialogues 项必须是对象');
     const line = String(d.line || '').replace(/\s+/g, ' ').trim();
     if (!line) throw new Error('台词 line 不能为空');
-    if (/：/.test(line)) throw new Error('line 内不得再带「某某：」前缀，说话人只放 character');
+    // 只拦句首/句读后的「名字：」前缀；正文中间的冒号（他转过身来告诉我：…）是正常标点
+    if (SPEAKER_PREFIX_RE.test(line)) throw new Error('line 内不得再带「某某：」前缀，说话人只放 character');
     const character = String(d.character || '').trim();
     return character ? { character, line } : { line };
   });
+}
+
+// ==================== 角色状态与属性变量 ====================
+
+/** 属性变量归一：数组 / JSON 字符串都接受，落库统一为 JSON 字符串（与应用一致） */
+export function cleanCustomAttributes(input) {
+  if (input == null || input === '') return '[]';
+  let list = input;
+  if (typeof input === 'string') {
+    try { list = JSON.parse(input); } catch { throw new Error('custom_attributes 必须是数组或 JSON 字符串'); }
+  }
+  if (!Array.isArray(list)) throw new Error('custom_attributes 必须是数组');
+  const out = list.map((item) => {
+    if (typeof item === 'string') return { key: item.trim(), value: '' };
+    if (!item || typeof item !== 'object') throw new Error('custom_attributes 的每一项必须是 {key,value}');
+    return { key: String(item.key ?? '').trim(), value: String(item.value ?? '').trim() };
+  }).filter((item) => item.key || item.value);
+  return JSON.stringify(out);
+}
+
+/** JSON 字符串字段（tags/custom_attributes）输出时还原为数组，便于外部智能体直接消费 */
+export function publicState(state) {
+  const out = { ...state };
+  for (const key of ['tags', 'custom_attributes']) {
+    if (typeof out[key] === 'string') {
+      try { out[key] = JSON.parse(out[key] || '[]'); } catch { /* 保留原值 */ }
+    }
+  }
+  return out;
+}
+
+/** 角色的白膜三视图是否齐备（派生状态的前置条件，与应用一致） */
+export function baseStateReady(state, characterId) {
+  return Boolean(
+    state
+    && Number(state.character_id) === Number(characterId)
+    && state.is_base_model
+    && state.front_view_url && state.side_view_url && state.back_view_url,
+  );
 }

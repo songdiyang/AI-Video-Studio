@@ -1,4 +1,4 @@
-import { ProjectType, mapLegacyProjectType } from '../types/projectTypes';
+import { ProjectType, isValidProjectType } from '../types/projectTypes';
 import {
   listProjects as listLocalProjects,
   deleteProject as removeLocalProject,
@@ -31,12 +31,12 @@ export interface Project {
 }
 
 /**
- * 规范化项目数据，处理旧类型映射
+ * 规范化项目数据：只接受漫剧类型
  */
 function normalizeProject(project: any): Project {
   return {
     ...project,
-    type: mapLegacyProjectType(project.type),
+    type: isValidProjectType(project.type) ? project.type : 'comic_drama',
   };
 }
 
@@ -70,7 +70,7 @@ export function mapLocalProject(meta: ProjectMetadata): Project {
     name: meta.name,
     description: meta.description || '',
     cover_url: meta.thumbnail_path || '',
-    type: mapLegacyProjectType(meta.project_type) as ProjectType,
+    type: (isValidProjectType(meta.project_type) ? meta.project_type : 'comic_drama') as ProjectType,
     status: 'in_progress',
     settings_json: '{}',
     source: 'local',

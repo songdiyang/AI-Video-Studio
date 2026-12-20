@@ -2,8 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Moon, MoonStar, Sun, Eye, Mail, ChevronDown, Check,
-  Palette, MessageSquare, Info, ChevronRight, Sparkles, Monitor, Globe, RotateCcw, SlidersHorizontal, FileArchive,
-  Cpu, Database, BarChart3, Users, Gauge, AlertTriangle, Megaphone, ClipboardList, BookOpen, Key, Film, FolderInput, Clapperboard,
+  Palette, MessageSquare, Info, Sparkles, Globe, RotateCcw, SlidersHorizontal, FileArchive,
+  Database, BookOpen, Key, Film, FolderInput, Clapperboard,
   Image as ImageIcon, Brain, Eraser, Wand2, Feather,
 } from 'lucide-react';
 import { useTheme, ThemeType } from '../../contexts/ThemeContext';

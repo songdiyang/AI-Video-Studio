@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Sparkles, X, Send, Paperclip, ImagePlus, Wand2, FileText, Settings, Image as ImageIcon, Loader2, History, Plus, Edit3, Check, ChevronDown, Video, Star, MessageCircle, ClipboardList, Brain, Shrink } from 'lucide-react';
+import { Sparkles, X, Send, Settings, Loader2, History, Plus, Edit3, Check, ChevronDown, Star, MessageCircle, ClipboardList, Brain, Shrink } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import ChatMessageComponent, { AskCardData, ChatMessageData, ChatMessageStep, ChatMessageSuggestion, TaskCardData } from './ChatMessage';
@@ -11,7 +11,7 @@ import MemoryPanel from './MemoryPanel';
 import { isLongTaskCapable } from '../../services/aiAssistant';
 import { getWorkflowStatus } from '../../hooks/useWorkflow';
 import { analyzeScript, optimizeScript, generateScriptStream, type ScriptAnalysisResult, type ScriptWriterInfo } from '../../services/scripts';
-import { listLongTasks, registerLongTask, LONG_TASK_STATUS_LABEL } from '../../services/longTasks';
+import { listLongTasks, registerLongTask, updateLongTask, LONG_TASK_STATUS_LABEL } from '../../services/longTasks';
 import { loadProjectGenerationSettings, loadEffectiveWriter } from '../../services/projectSettings';
 import { listActiveMemories, touchMemories, loadMemoryFlags } from '../../services/agentMemory';
 import { probeMediaBatch, formatBytes, formatResolution, toVisionImageUrls } from '../../services/mediaInfo';
@@ -28,7 +28,6 @@ import {
   type SessionLite,
   needsVisionHydrate,
   blobUrlToBase64,
-  isBlobUrl,
   toNameList,
   toAIScene,
   fetchProjectScenes,
@@ -49,8 +48,8 @@ import { actionErrorText, actionSuccessText, actionFail, isActionFailure } from 
 import { IRREVERSIBLE_ACTIONS, MANUAL_ONLY_ACTIONS, getActionConfirmCopy, requiresUserConfirm } from '../../services/agentActionCatalog';
 import { refreshAgentContext, truncateScriptContent } from '../../services/agentContextRefresh';
 import { snapshotBeforeDestructive } from '../../services/projectSnapshots';
-import { runAgentLoop } from '../../services/agentOrchestrator';
-import { saveLoopState, loadLoopState, clearLoopState, buildInterruptionNotice } from '../../services/agentLoopState';
+import { runAgentLoop, type AgentLoopResult } from '../../services/agentOrchestrator';
+import { saveLoopState, loadLoopState, clearLoopState, buildInterruptionNotice, isInterruptionNotice, beginLoopRun, endLoopRun, isLoopRunActive } from '../../services/agentLoopState';
 import { buildProjectImageIndex, resolveImageTargets as locateImageTargets } from '../../services/projectImageIndex';
 import { buildSceneInspectionReport } from '../../services/sceneInspection';
 import HistoryModal from './HistoryModal';
@@ -91,6 +90,8 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
   // ── Per-session 独立状态 ───────────────────────────────────
   const messagesCacheRef = useRef<Map<number | null, ChatMessageData[]>>(new Map());
+  // 当前发送的中止令牌：中断按钮在任意阶段（规划/执行/流式）都能停止本次发送
+  const activeRunRef = useRef<Map<number | null, { controller: AbortController; msgId?: string; aborted: boolean }>>(new Map());
   // 会话消息加载/更新序列号：用于丢弃过期的异步水合响应（见 switchSession / updateSessionMessages）
   const sessionLoadSeqRef = useRef(0);
   const loadingSessionsRef = useRef<Set<number | null>>(new Set());
@@ -100,14 +101,10 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const scriptInputRef = useRef<HTMLInputElement>(null);
   const { showToast } = useToast();
   const { confirm } = useConfirm();
 
-  // ── 提示词增强 / 压缩 / 设置面板状态 ───────────────
-  const [isEnhancing, setIsEnhancing] = useState(false);
+  // ── 压缩 / 设置面板状态 ───────────────────────────
   const [isCompressing, setIsCompressing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   // 模型选择弹层：悬停模型项时左侧弹出只读详情预览卡；点击行内「编辑」进入内联参数编辑
@@ -384,7 +381,9 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const consumeInterruptionNotice = useCallback((sid: number, msgs: ChatMessageData[]): ChatMessageData[] => {
     const state = loadLoopState(projectId, sid);
     if (!state || state.status !== 'running') return msgs;
-    if (msgs.some((m) => m.id.endsWith('-interrupted'))) return msgs;
+    // 本进程正在跑这个循环：running 是实时检查点而非崩溃残留，不得注入中断告知
+    if (isLoopRunActive(projectId, sid)) return msgs;
+    if (msgs.some(isInterruptionNotice)) return msgs;
     const notice: ChatMessageData = {
       id: `msg-${Date.now()}-interrupted`,
       role: 'assistant',
@@ -721,132 +720,6 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     locateImageTargets(params, { index: projectImageIndex, scenes, currentFrameId: currentFrame?.id ?? null })
   ), [projectImageIndex, scenes, currentFrame]);
 
-  // ── Attach current frame ─────────────────────────────────────────
-  // 附件芯片已在输入区可见，成功/进行中不再弹右下角 toast，仅保留需要用户处理的警告/错误
-  const attachCurrentFrame = useCallback(async () => {
-    if (!currentFrame?.first_frame_url) return;
-    // Avoid duplicate
-    if (attachments.some((a) => a.url === currentFrame.first_frame_url)) {
-      return;
-    }
-    
-    try {
-      // 获取当前模型配置
-      const currentModel = modelOptions.find((m) => m.name === selectedModel);
-      if (!currentModel) {
-        showToast('请先选择模型', 'warning');
-        return;
-      }
-
-      const { resolveModel, uploadFileToAI } = await import('../../services/localAI');
-      const modelConfig = await resolveModel(selectedModel);
-      if (!modelConfig) {
-        showToast('模型配置未找到', 'error');
-        return;
-      }
-
-      // 如果是 blob URL，需要先获取 Blob
-      let blob: Blob;
-      if (isBlobUrl(currentFrame.first_frame_url)) {
-        const response = await fetch(currentFrame.first_frame_url);
-        blob = await response.blob();
-      } else {
-        // 如果是 HTTP URL，直接下载
-        const response = await fetch(currentFrame.first_frame_url);
-        blob = await response.blob();
-      }
-
-      // 转换为 File 对象
-      const file = new File([blob], `frame-${currentFrame.id}.jpg`, { type: blob.type });
-
-      // 保存到本地缓存
-      const conversationId = String(currentSessionIdRef.current || 'default');
-      const { saveAttachmentToCache } = await import('../../services/attachmentCache');
-      const cachedFileId = await saveAttachmentToCache(file, conversationId);
-
-      // 上传到 AI 服务器
-      const fileId = await uploadFileToAI(file, modelConfig);
-      
-      setAttachments((prev) => [
-        ...prev,
-        {
-          type: 'image' as const,
-          url: `file://${fileId}`,
-          name: `帧#${currentFrame.id}`,
-          textContent: cachedFileId,
-        },
-      ]);
-      
-    } catch (error) {
-      console.error('添加当前帧失败:', error);
-      showToast(`添加失败：${toErrorMessage(error)}`, 'error');
-    }
-  }, [currentFrame, attachments, showToast, selectedModel, modelOptions]);
-
-  // ── Attach current video ─────────────────────────────────────────
-  const attachCurrentVideo = useCallback(async () => {
-    if (!currentFrame?.video_url) {
-      showToast('当前分镜没有视频', 'warning');
-      return;
-    }
-    // Avoid duplicate
-    if (attachments.some((a) => a.url === currentFrame.video_url)) {
-      return;
-    }
-    
-    try {
-      // 获取当前模型配置
-      const currentModel = modelOptions.find((m) => m.name === selectedModel);
-      if (!currentModel) {
-        showToast('请先选择模型', 'warning');
-        return;
-      }
-
-      const { resolveModel, uploadFileToAI } = await import('../../services/localAI');
-      const modelConfig = await resolveModel(selectedModel);
-      if (!modelConfig) {
-        showToast('模型配置未找到', 'error');
-        return;
-      }
-
-      // 如果是 blob URL，需要先获取 Blob
-      let blob: Blob;
-      if (isBlobUrl(currentFrame.video_url)) {
-        const response = await fetch(currentFrame.video_url);
-        blob = await response.blob();
-      } else {
-        // 如果是 HTTP URL，直接下载
-        const response = await fetch(currentFrame.video_url);
-        blob = await response.blob();
-      }
-
-      // 转换为 File 对象
-      const file = new File([blob], `video-${currentFrame.id}.mp4`, { type: blob.type });
-
-      // 保存到本地缓存
-      const conversationId = String(currentSessionIdRef.current || 'default');
-      const { saveAttachmentToCache } = await import('../../services/attachmentCache');
-      const cachedFileId = await saveAttachmentToCache(file, conversationId);
-
-      // 上传到 AI 服务器
-      const fileId = await uploadFileToAI(file, modelConfig);
-      
-      setAttachments((prev) => [
-        ...prev,
-        {
-          type: 'video' as const,
-          url: `file://${fileId}`,
-          name: `视频#分镜${currentFrame.index ?? currentFrame.id}`,
-          textContent: cachedFileId,
-        },
-      ]);
-      
-    } catch (error) {
-      console.error('添加当前视频失败:', error);
-      showToast(`添加失败：${toErrorMessage(error)}`, 'error');
-    }
-  }, [currentFrame, attachments, showToast, selectedModel, modelOptions]);
-
   // ── Prompt quality analysis ─────────────────────────────────────────
   const [isAnalyzingPrompt, setIsAnalyzingPrompt] = useState(false);
   const analyzePromptQuality = useCallback(async () => {
@@ -907,117 +780,6 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     }
   }, [currentFrame, attachments, showToast]);
 
-  // ── File picker ──────────────────────────────────────────────────
-  const openMediaPicker = () => fileInputRef.current?.click();
-  const openImagePicker = () => imageInputRef.current?.click();
-  const openScriptPicker = () => scriptInputRef.current?.click();
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    Array.from(files).forEach((file) => {
-      const url = URL.createObjectURL(file);
-      let type: Attachment['type'] = 'file';
-      if (file.type.startsWith('image/')) type = 'image';
-      else if (file.type.startsWith('video/')) type = 'video';
-      setAttachments((prev) => [...prev, { type, url, name: file.name }]);
-    });
-    e.target.value = '';
-  };
-
-  // 图片专用（只收 image/*）
-  const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    
-    // 获取当前模型配置
-    const currentModel = modelOptions.find((m) => m.name === selectedModel);
-    if (!currentModel) {
-      showToast('请先选择模型', 'warning');
-      e.target.value = '';
-      return;
-    }
-
-    // 解析模型配置
-    const { resolveModel } = await import('../../services/localAI');
-    const modelConfig = await resolveModel(selectedModel);
-    if (!modelConfig) {
-      showToast('模型配置未找到', 'error');
-      e.target.value = '';
-      return;
-    }
-
-    // 获取当前对话 ID
-    const conversationId = String(currentSessionIdRef.current || 'default');
-    
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith('image/')) {
-        showToast(`忽略非图片文件：${file.name}`, 'warning');
-        continue;
-      }
-      
-      try {
-        // 第一步：保存到本地缓存
-        const { saveAttachmentToCache } = await import('../../services/attachmentCache');
-        const cachedFileId = await saveAttachmentToCache(file, conversationId);
-        console.log('[AIAssistant] 图片已缓存:', cachedFileId);
-        
-        // 第二步：上传到 AI 服务器（所有图片都使用文件上传）
-        const { uploadFileToAI } = await import('../../services/localAI');
-        
-        showToast(`正在上传 ${file.name}...`, 'info');
-        const fileId = await uploadFileToAI(file, modelConfig);
-        
-        setAttachments((prev) => [...prev, { 
-          type: 'image', 
-          url: `file://${fileId}`, // 使用 file:// 前缀标识服务器文件 ID
-          name: file.name,
-          // 保存本地缓存 ID，用于后续清理
-          textContent: cachedFileId,
-        }]);
-        
-        showToast(`${file.name} 上传成功`, 'success');
-      } catch (error) {
-        console.error('图片处理失败:', error);
-        showToast(`图片上传失败：${toErrorMessage(error)}`, 'error');
-      }
-    }
-    
-    e.target.value = '';
-  };
-
-  // 剧本文件专用：读取文本内容并作为上下文 chip
-  const handleScriptChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    for (const file of Array.from(files)) {
-      try {
-        const text = await file.text();
-        const trimmed = text.trim();
-        if (!trimmed) {
-          showToast(`剧本文件为空：${file.name}`, 'warning');
-          continue;
-        }
-        // 最多截断 60k 字符防止上下文超载
-        const MAX_CHARS = 60000;
-        const content = trimmed.length > MAX_CHARS
-          ? trimmed.slice(0, MAX_CHARS) + `\n\n[…剧本过长已截断，原文 ${trimmed.length} 字符…]`
-          : trimmed;
-        setAttachments((prev) => [...prev, {
-          type: 'script',
-          url: '',
-          name: file.name,
-          textContent: content,
-        }]);
-        showToast(`剧本已加载：${file.name}（${trimmed.length} 字符）`, 'success');
-      } catch (err) {
-        console.error('[AIAssistant] 剧本读取失败:', err);
-        showToast(`无法读取剧本：${file.name}`, 'error');
-      }
-    }
-    e.target.value = '';
-  };
-
   // ── 外部剧本分析请求（大纲面板上传后提交）：填入剧本附件与提问，由用户确认发送 ──
   useEffect(() => {
     const applyRequest = (request: ScriptAnalysisRequest | null | undefined) => {
@@ -1039,46 +801,6 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     window.addEventListener(SCRIPT_ANALYSIS_EVENT, handler);
     return () => window.removeEventListener(SCRIPT_ANALYSIS_EVENT, handler);
   }, [showToast]);
-
-  // 提示词增强
-  const handleEnhancePrompt = useCallback(async () => {
-    const text = inputText.trim();
-    if (!text) {
-      showToast('请先输入想要增强的 prompt', 'info');
-      return;
-    }
-    if (!selectedModel) {
-      showToast('当前没有模型可用，请在「设置 › 模型」中配置', 'warning');
-      return;
-    }
-    setIsEnhancing(true);
-    try {
-      const res = await fetch('/api/ai-assistant/enhance-prompt', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          projectId,
-          modelName: selectedModel,
-          prompt: text,
-          context: { projectName: projectName || undefined },
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || `请求失败 (${res.status})`);
-      }
-      if (data.enhanced) {
-        setInputText(data.enhanced);
-        showToast('提示词已增强', 'success');
-      }
-    } catch (err) {
-      showToast(toErrorMessage(err) || '提示词增强失败', 'error');
-    } finally {
-      setIsEnhancing(false);
-    }
-  }, [inputText, selectedModel, projectId, projectName, showToast]);
 
   // 压缩历史对话
   const handleCompressContext = useCallback(async () => {
@@ -1175,10 +897,13 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     if (projectId == null || currentSessionId == null) return;
     const state = loadLoopState(projectId, currentSessionId);
     if (!state || state.status !== 'running') return;
-    const existing = messages.find((m) => m.id.endsWith('-interrupted'));
+    // 循环在本进程内正推进：检查点每轮都会以 running 落盘，不能据此打扰用户
+    if (isLoopRunActive(projectId, currentSessionId)) return;
+    const existing = messages.find(isInterruptionNotice);
     if (existing) {
+      // 仅本地注入的告知需要归档；后端回读的历史告知已在库里，重复归档会让会话里堆叠多条
+      if (existing.id.endsWith('-interrupted')) void archiveMessage(currentSessionId, existing);
       saveLoopState(projectId, currentSessionId, { ...state, status: 'interrupted' });
-      void archiveMessage(currentSessionId, existing);
       return;
     }
     const notice: ChatMessageData = {
@@ -1189,7 +914,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       suggestions: [{ action: 'resume_agent_loop', label: '继续未完成任务', params: {} }],
     };
     updateSessionMessages(currentSessionId, (prev) => (
-      prev.some((m) => m.id.endsWith('-interrupted')) ? prev : [...prev, notice]
+      prev.some(isInterruptionNotice) ? prev : [...prev, notice]
     ));
   }, [projectId, currentSessionId, messages, updateSessionMessages, archiveMessage]);
 
@@ -1205,6 +930,32 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     else streamingSessionsRef.current.delete(targetSid);
     if (currentSessionIdRef.current === targetSid) setStreamingId(streamId);
   }, []);
+
+  // 中断当前发送：中止在途请求、标记消息、恢复输入区；Agent 循环轮询端口会尽快退出
+  const handleStopGenerating = useCallback(() => {
+    const sid = currentSessionIdRef.current ?? null;
+    const run = activeRunRef.current.get(sid);
+    if (run) {
+      run.aborted = true;
+      run.controller.abort();
+    }
+    updateSessionMessages(sid, (prev) => prev.map((m) => {
+      if (!m.running && m.id !== run?.msgId) return m;
+      if ((m.content || '').includes('[已中断]')) return { ...m, running: false };
+      const steps = m.steps?.map((s) => (
+        s.status === 'running' ? { ...s, status: 'completed' as const, endedAt: Date.now() } : s
+      ));
+      const base = (m.content || '').trim();
+      return {
+        ...m,
+        content: !base || base === '思考中…' ? '已中断' : `${base}\n\n[已中断]`,
+        running: false,
+        steps,
+      };
+    }));
+    setSessionStreaming(sid, null);
+    setSessionLoading(sid, false);
+  }, [updateSessionMessages, setSessionStreaming, setSessionLoading]);
 
   const handleSend = useCallback(async (askReply?: { text: string; askMessageId?: string; resumeLoop?: boolean }) => {
     const text = (askReply?.text ?? inputText).trim();
@@ -1260,6 +1011,10 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       }
     }
     if (sendSid) archiveMessage(sendSid, userMessage);
+
+    // 本次发送的中止令牌：按钮点击后中止在途请求，Agent 循环通过端口感知并尽快收敛
+    const run = { controller: new AbortController(), msgId: undefined as string | undefined, aborted: false };
+    activeRunRef.current.set(sendSid, run);
 
     // 按 token 预算裁剪历史（contextTokenLimit=0 表示不限）：从最新往回累加，超预算则截断
     const filtered = messages.filter((m) => m.id !== 'welcome');
@@ -1409,6 +1164,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       // 由 handleAction 桥接执行（结果落到本地状态/localStore），再回喂观察结果继续规划。
       if (sendSid && isLongTaskCapable(currentModel as any) && apiAttachments.length === 0) {
         const assistantId = `msg-${Date.now()}-ai`;
+        run.msgId = assistantId;
         updateSessionMessages(sendSid, (prev) => [
           ...prev,
           { id: assistantId, role: 'assistant', content: '思考中…', timestamp: Date.now(), running: true },
@@ -1446,55 +1202,130 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             });
           };
 
+          // 挂载到任务结束：轮询后台工作流直到终态，进度回写到长任务注册表与对话步骤
+          const WAIT_TASK_POLL_MS = 2000;
+          const WAIT_TASK_TIMEOUT_MS = 30 * 60 * 1000;
+          const waitJobTerminal = async (jobId: string, onProgress: (text: string) => void): Promise<string | null> => {
+            const startedAt = Date.now();
+            let lastText = '';
+            let failures = 0;
+            while (Date.now() - startedAt < WAIT_TASK_TIMEOUT_MS) {
+              try {
+                const job = await getWorkflowStatus(jobId);
+                failures = 0;
+                const tasks = job.tasks || [];
+                const total = tasks.length || job.total_steps || 0;
+                const current = tasks.length
+                  ? tasks.filter((t) => t.status === 'completed' || t.status === 'failed').length
+                  : job.current_step_index || 0;
+                const progress = tasks.length
+                  ? Math.round(tasks.reduce((sum, t) => sum + (t.progress || 0), 0) / tasks.length)
+                  : job.status === 'completed' ? 100 : 0;
+                const terminal = job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled';
+                updateLongTask(jobId, {
+                  status: job.status,
+                  progress: job.status === 'completed' ? 100 : progress,
+                  current,
+                  total,
+                  error: terminal ? (job.error_message ?? null) : null,
+                });
+                if (terminal) return job.status;
+                const text = `#${jobId} ${LONG_TASK_STATUS_LABEL[job.status]} ${progress}%（${current}/${total}）`;
+                if (text !== lastText) { lastText = text; onProgress(text); }
+              } catch (e: any) {
+                failures += 1;
+                // 作业记录已失效或无恢复可能：落失败终态，交给 get_task_status 核验
+                if (e?.status === 404 || failures >= 8) {
+                  updateLongTask(jobId, { status: 'failed', error: '任务记录已失效或无法继续查询' });
+                  return 'failed';
+                }
+              }
+              await new Promise((r) => setTimeout(r, WAIT_TASK_POLL_MS));
+            }
+            return null;
+          };
+
           // 续跑入口：中断告知卡片上的「继续未完成任务」按钮带 resumeLoop 标志进入发送链路，
           // 从落盘 checkpoint 恢复 history/round/标志位接着规划。
           const resumeState = askReply?.resumeLoop ? loadLoopState(projectId, sendSid) : null;
-          const result = await runAgentLoop({
-            userText: text,
-            initialHistory: apiMessages.map((m) => ({ role: m.role, content: m.content, attachments: m.attachments as any })),
-            initialContext: contextPayload,
-            hasProject: !!projectId,
-            currentFrameId: currentFrame?.id ?? null,
-            resume: resumeState,
-          }, {
-            plan: async (messages, context) => {
-              const planRes = await fetch('/api/ai-assistant/chat', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ projectId, modelName: selectedModel, messages, context }),
-              });
-              const planData = await planRes.json().catch(() => ({}));
-              if (!planRes.ok || planData.success === false) {
-                throw new Error(planData.error || planData.message || `规划请求失败 (${planRes.status})`);
-              }
-              return planData;
-            },
-            refreshContext: async () => { await refreshLiveContext(); return liveContext; },
-            // 传入 sendSid：agent 循环是异步长流程，期间用户可能切换会话，卡片须归属发起会话
-            execute: async (action, params, onSub) => handleActionRef.current(action, params, onSub, sendSid, { inlineResult: false }),
-            inspectQuality: buildInspectionReport,
-            resolveImageTargets,
-            toVisionImageUrls,
-            verifyProjectState: () => verifyProjectState(projectId ?? null),
-            fetchScenes: () => fetchProjectScenes(projectId as number),
-            isTaskRequest,
-            tracker,
-            onRoundPlan: (round, count, summary) => {
-              updateSessionMessages(sendSid, (prev) => prev.map((m) =>
-                m.id === assistantId ? { ...m, content: `第 ${round + 1} 轮：计划执行 ${count} 个任务（${summary}）…`, running: true } : m
-              ));
-            },
-            onScriptGenerationStart: () => {
-              scriptStarted = true;
-              // 行为卡片接管后移除 Agent 规划消息，避免对话区同时出现两套进度反馈。
-              updateSessionMessages(sendSid, (prev) => prev.filter((m) => m.id !== assistantId));
-            },
-            // 循环状态随会话落盘：应用退出后重启可续跑或如实告知中断点
-            onState: (state) => saveLoopState(projectId, sendSid, state),
-          });
+          // 登记本进程活动循环：期间 onState 落盘的 running 检查点是实时进度，
+          // 中断告知的注入逻辑（水合/收敛 effect）据此让路，避免运行中被误报「上次任务未完成」。
+          beginLoopRun(projectId, sendSid);
+          let result: AgentLoopResult;
+          try {
+            result = await runAgentLoop({
+              userText: text,
+              initialHistory: apiMessages.map((m) => ({ role: m.role, content: m.content, attachments: m.attachments as any })),
+              initialContext: contextPayload,
+              hasProject: !!projectId,
+              currentFrameId: currentFrame?.id ?? null,
+              resume: resumeState,
+            }, {
+              plan: async (messages, context) => {
+                const planRes = await fetch('/api/ai-assistant/chat', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ projectId, modelName: selectedModel, messages, context }),
+                  signal: run.controller.signal,
+                });
+                const planData = await planRes.json().catch(() => ({}));
+                if (!planRes.ok || planData.success === false) {
+                  throw new Error(planData.error || planData.message || `规划请求失败 (${planRes.status})`);
+                }
+                return planData;
+              },
+              refreshContext: async () => { await refreshLiveContext(); return liveContext; },
+              // 传入 sendSid：agent 循环是异步长流程，期间用户可能切换会话，卡片须归属发起会话
+              execute: async (action, params, onSub) => handleActionRef.current(action, params, onSub, sendSid, { inlineResult: false }),
+              // 挂载到任务结束：本轮启动的后台任务轮询到终态并核验后才交还模型，
+              // 避免长任务还在跑时助手就收敛出「已开始」的最终回复
+              waitForLongTasks: async (jobIds, onProgress) => {
+                const lines = await Promise.all(jobIds.map(async (jobId) => {
+                  const terminal = await waitJobTerminal(jobId, onProgress);
+                  if (!terminal) {
+                    return `- [${jobId}] 已等待 30 分钟仍未结束，任务仍在后台运行。请告知用户在任务卡片/站内信查看进度，若已完成可再次让我核验；不得宣称已完成。`;
+                  }
+                  const report = await handleActionRef.current('get_task_status', { jobId }, undefined, sendSid, { inlineResult: false });
+                  return typeof report === 'string' && report.trim() ? report : `- [${jobId}] 已结束（${terminal}）`;
+                }));
+                return `后台任务已结束（系统核验）：\n${lines.join('\n')}`;
+              },
+              inspectQuality: buildInspectionReport,
+              resolveImageTargets,
+              toVisionImageUrls,
+              verifyProjectState: () => verifyProjectState(projectId ?? null),
+              fetchScenes: () => fetchProjectScenes(projectId as number),
+              isTaskRequest,
+              // 中断按钮：Agent 循环在轮次间/动作前检查，尽快退出
+              shouldAbort: () => run.aborted,
+              tracker,
+              onRoundPlan: (round, count, summary) => {
+                updateSessionMessages(sendSid, (prev) => prev.map((m) =>
+                  m.id === assistantId ? { ...m, content: `第 ${round + 1} 轮：计划执行 ${count} 个任务（${summary}）…`, running: true } : m
+                ));
+              },
+              onScriptGenerationStart: () => {
+                scriptStarted = true;
+                // 行为卡片接管后移除 Agent 规划消息，避免对话区同时出现两套进度反馈。
+                updateSessionMessages(sendSid, (prev) => prev.filter((m) => m.id !== assistantId));
+              },
+              // 循环状态随会话落盘：应用退出后重启可续跑或如实告知中断点
+              onState: (state) => saveLoopState(projectId, sendSid, state),
+            });
+          } finally {
+            endLoopRun(projectId, sendSid);
+          }
 
           // 正常收敛（含 ask/script 接管）：清除落盘 checkpoint，重启不再误报中断
           clearLoopState(projectId, sendSid);
+          if (run.aborted) {
+            updateSessionMessages(sendSid, (prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, content: '已中断', running: false } : m
+            )));
+            setSessionLoading(sendSid, false);
+            setSessionStreaming(sendSid, null);
+            return;
+          }
           // 剧本生成由独立行为卡片完整反馈；丢弃规划消息与模型最终正文，避免剧本再次进入对话历史。
           if (result.scriptGenerationHandled && !result.askCard) {
             updateSessionMessages(sendSid, (prev) => prev.filter((m) => m.id !== assistantId));
@@ -1527,6 +1358,15 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           if (sendSid) archiveMessage(sendSid, finalMsg);
           return;
         } catch (err) {
+          if (run.aborted) {
+            clearLoopState(projectId, sendSid);
+            updateSessionMessages(sendSid, (prev) => prev.map((m) => (
+              m.id === assistantId ? { ...m, content: '已中断', running: false } : m
+            )));
+            setSessionLoading(sendSid, false);
+            setSessionStreaming(sendSid, null);
+            return;
+          }
           // 已进入剧本生成流程时不得回退到普通聊天，否则可能把正文或错误详情重新追加回来。
           if (scriptStarted) {
             updateSessionMessages(sendSid, (prev) => prev.filter((m) => m.id !== assistantId));
@@ -1543,6 +1383,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       if (isStream) {
         // ── 流式模式 ──────────────────────────────────────
         const assistantId = `msg-${Date.now()}-ai`;
+        run.msgId = assistantId;
         setSessionStreaming(sendSid, assistantId);
         updateSessionMessages(sendSid, (prev) => [
           ...prev,
@@ -1560,6 +1401,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             messages: apiMessages,
             context: contextPayload,
           }),
+          signal: run.controller.signal,
         });
 
         if (!res.ok) {
@@ -1589,17 +1431,28 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             if (!line.trim() || !line.startsWith('data: ')) continue;
             const data = line.slice(6);
             if (data === '[DONE]') continue;
+            let parsed: any;
             try {
-              const parsed = JSON.parse(data);
-              if (parsed.error) {
-                throw new Error(parsed.error);
-              }
-              if (parsed.delta) fullContent += parsed.delta;
-              if (parsed.reasoningDelta) fullReasoning += parsed.reasoningDelta;
+              parsed = JSON.parse(data);
             } catch {
-              // ignore parse errors for non-delta events
+              // 忽略非 JSON 行
+              continue;
             }
+            // 错误帧必须在 try 外抛出：此前 throw 被上方空 catch 吞掉，
+            // 真实原因（鉴权/网络/限额）被伪装成“模型未返回正文”
+            if (parsed?.error) throw new Error(parsed.error);
+            if (parsed.delta) fullContent += parsed.delta;
+            if (parsed.reasoningDelta) fullReasoning += parsed.reasoningDelta;
           }
+        }
+
+        if (run.aborted) {
+          updateSessionMessages(sendSid, (prev) => prev.map((m) => (
+            m.id === assistantId ? { ...m, content: '已中断', running: false } : m
+          )));
+          setSessionStreaming(sendSid, null);
+          setSessionLoading(sendSid, false);
+          return;
         }
 
         // 清理模型偶尔臆造的伪工具调用文本块（如   ...），避免原样渲染
@@ -1665,6 +1518,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             messages: apiMessages,
             context: contextPayload,
           }),
+          signal: run.controller.signal,
         });
 
         const data = await res.json().catch(() => ({}));
@@ -1690,6 +1544,15 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         if (sendSid && !isScriptGeneration) archiveMessage(sendSid, assistantMessage);
       }
     } catch (err) {
+      if (run.aborted) {
+        const sid = currentSessionIdRef.current ?? null;
+        updateSessionMessages(sid, (prev) => prev.map((m) => (
+          m.running ? { ...m, content: '已中断', running: false } : m
+        )));
+        setSessionStreaming(sid, null);
+        setSessionLoading(sid, false);
+        return;
+      }
       console.error('[AIAssistant] Chat error:', err);
 
       const errorMessage: ChatMessageData = {
@@ -1702,6 +1565,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       updateSessionMessages(sendSid, (prev) => [...prev, errorMessage]);
       setSessionStreaming(sendSid, null);
     } finally {
+      activeRunRef.current.delete(sendSid);
       setSessionLoading(sendSid, false);
     }
   }, [inputText, attachments, isLoading, messages, projectId, selectedModel, currentFrame, modelOptions, scenes, characters, locations, studios, props, scripts, projectName, projectDescription, includeContext, contextTokenLimit, apiCreateSession, archiveMessage, activeSessionKey, updateSessionMessages, setSessionLoading, setSessionStreaming, showToast, hydrateImageAttachments, resolveImageTargets]);
@@ -2265,38 +2129,50 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     }
 
     // 查看/读取剧本正文：返回正文字符串，由 agent 循环作为观察结果回喂给模型。
+    // 同一集允许多个剧本：未指定 scriptId 且命中多个候选时，必须交回用户选择。
     if (action === 'read_script') {
       const sid = params?.scriptId != null ? Number(params.scriptId) : null;
+      const epWanted = params?.episodeNumber != null ? Number(params.episodeNumber) : null;
       const MAX = 8000;
       try {
-        // 1) 优先用已注入的 scripts（含当前绑定剧本正文）
-        let target: any = sid
-          ? scripts?.find((s) => s.id === sid)
-          : (scripts?.find((s) => s.content) || scripts?.[0]);
-        let content = (target?.content || '').trim();
-        // 2) 若列表未带正文，按项目拉取全部剧本正文兜底
-        if (!content && projectId) {
+        // 以工程落盘列表为准（含正文），读不到再退回客户端缓存
+        let list: any[] = Array.isArray(scripts) ? scripts as any[] : [];
+        if (projectId) {
           const res = await fetch(`/api/scripts/project/${projectId}`);
           if (res.ok) {
             const data = await res.json();
-            const list: any[] = data.scripts || [];
-            target = (sid ? list.find((s) => s.id === sid) : (list.find((s) => s.content) || list[0])) || target;
-            content = (target?.content || '').trim();
+            if (Array.isArray(data.scripts)) list = data.scripts;
           }
         }
-        // 3) 最后兜底：工作台当前已加载的剧本正文
-        if (!content && !sid && lastScriptContentRef.current) {
-          content = lastScriptContentRef.current.trim();
+        const describe = (s: any) => `第${s.episode_number || 1}集《${s.title || '未命名'}》(ID:${s.id})`;
+        let target: any = null;
+        if (sid) {
+          target = list.find((s) => Number(s.id) === sid) || null;
+        } else {
+          const candidates = Number.isFinite(epWanted) && (epWanted as number) > 0
+            ? list.filter((s) => Number(s.episode_number || 1) === epWanted)
+            : list;
+          if (candidates.length > 1) {
+            return `工程里存在多个可选剧本：${candidates.map(describe).join('；')}。` +
+              '请先用 ask 列出候选让用户选择要读哪一个，收到回答后带 scriptId 再调用 read_script（也可带 episodeNumber 缩小范围）。';
+          }
+          target = candidates[0] || null;
         }
+        if (!target) {
+          if (sid) return `未找到剧本 #${sid}（可能不存在）。`;
+          if (Number.isFinite(epWanted) && (epWanted as number) > 0) return `第 ${epWanted} 集没有剧本。`;
+          return '当前没有可读取的剧本正文（剧本为空或尚未生成）。请先询问用户想要的故事，用 generate_script 生成后再读。';
+        }
+        const content = String(target?.content || '').trim();
         if (!content) {
-          return sid
-            ? `未找到剧本 #${sid} 的正文（可能不存在或为空）。`
-            : '当前没有可读取的剧本正文（剧本为空或尚未生成）。请先询问用户想要的故事，用 generate_script 生成后再读。';
+          return `剧本${describe(target)}正文为空。请如实告知用户，或先让用户确认要写入哪本剧本。`;
         }
         const shown = content.length > MAX
-          ? content.slice(0, MAX) + `\n[…正文已截断，原长 ${content.length} 字符…]`
+          ? content.slice(0, MAX) + `
+[…正文已截断，原长 ${content.length} 字符…]`
           : content;
-        return `剧本《${target?.title || '未命名'}》(ID:${target?.id ?? '-'}) 正文：\n${shown}`;
+        return `剧本《${target?.title || '未命名'}》(ID:${target?.id ?? '-'}) 正文：
+${shown}`;
       } catch (e) {
         return `读取剧本失败：${toErrorMessage(e) || e}`;
       }
@@ -2463,10 +2339,10 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     if (!last.suggestions || last.suggestions.length === 0) return;
     if (autoExecutedRef.current.has(last.id)) return;
     autoExecutedRef.current.add(last.id);
-    // 人工动作（质检/优化/剧本分析）需要用户手动点击；
-    // 删除类不可逆动作同样不自动执行——气泡上会显示按钮，用户点击后还要二次确认。
+    // 人工动作（剧本优化/分析）需要用户手动点击；删除类不可逆动作同样不自动执行——气泡上会显示按钮，用户点击后还要二次确认。
+    // inspect_quality 在单轮路径也执行：它只是把质检素材与提示填进输入区，是否发送仍由用户决定。
     const targets = last.suggestions.filter((s) =>
-      !MANUAL_ONLY_ACTIONS.has(s.action) && s.action !== 'inspect_quality' && !requiresUserConfirm(s.action)
+      !MANUAL_ONLY_ACTIONS.has(s.action) && !requiresUserConfirm(s.action)
     );
     if (targets.length === 0) return;
     // 锁定发起会话：内层定时器不在本 effect 的清理范围内（取消会丢失已标记执行的动作），
@@ -2674,19 +2550,10 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       )}
       {/* ─ Messages list ───────────────────────────────────── */}
       <div className="flex-1 overflow-y-auto relative">
-        {/* AM logo watermark — only in empty state */}
-        {messages.filter((m) => m.id !== 'welcome' && m.id !== 'loading').length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <img
-              src="/icon.png"
-              alt=""
-              className="w-16 h-16 opacity-[0.06] select-none"
-              draggable={false}
-            />
-          </div>
-        )}
+        {/* 空态不渲染任何欢迎/引导内容（水印/问候卡均已移除） */}
         <div className="px-3 py-3 space-y-3 relative z-1">
-          {messages.map((msg) => (
+          {/* 历史存档里的 welcome 占位消息一并过滤，渲染层兜底 */}
+          {messages.filter((m) => m.id !== 'welcome').map((msg) => (
             <ChatMessageComponent
               key={msg.id}
               message={msg}
@@ -2727,9 +2594,6 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           ))}
         </div>
       )}
-
-      {/* ─ Current frame quick attach ──────────────────────── */}
-      {/* Current frame: moved into bottom toolbar */}
 
       {/* Context usage bar: always visible with compress/reset buttons */}
       {contextUsage.realMsgCount >= 2 && (() => {
@@ -2773,55 +2637,6 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             className="w-full bg-transparent border-0 resize-none text-xs px-3 pt-2.5 pb-1 text-(--text-primary) placeholder:text-(--text-muted) focus:outline-none max-h-35 leading-relaxed"
           />
           <div className="flex items-center gap-1 px-1.5 pb-1.5 pt-0.5">
-            <button
-              onClick={openMediaPicker}
-              className="p-1 rounded hover:bg-(--bg-app) text-(--text-muted) hover:text-(--text-primary) transition-colors"
-              title="添加附件（任意文件）"
-            >
-              <Paperclip size={14} />
-            </button>
-            <button
-              onClick={openImagePicker}
-              className="p-1 rounded hover:bg-(--bg-app) text-(--text-muted) hover:text-(--text-primary) transition-colors"
-              title="上传图片"
-            >
-              <ImageIcon size={14} />
-            </button>
-            <button
-              onClick={openScriptPicker}
-              className="p-1 rounded hover:bg-(--bg-app) text-(--text-muted) hover:text-(--text-primary) transition-colors"
-              title="上传剧本文件让 AI 解析"
-            >
-              <FileText size={14} />
-            </button>
-            <button
-              onClick={handleEnhancePrompt}
-              disabled={isEnhancing || !inputText.trim()}
-              className="p-1 rounded hover:bg-(--bg-app) text-(--text-muted) hover:text-(--accent) disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              title="提示词增强：自动改写当前输入为更清晰的指令"
-            >
-              {isEnhancing ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
-            </button>
-            {currentFrame?.first_frame_url && (
-              <button
-                onClick={attachCurrentFrame}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-(--accent) hover:bg-(--bg-app) transition-colors"
-                title="附加当前帧图片"
-              >
-                <ImagePlus size={11} />
-                <span>当前帧</span>
-              </button>
-            )}
-            {currentFrame?.video_url && (
-              <button
-                onClick={attachCurrentVideo}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-purple-400 hover:bg-(--bg-app) transition-colors"
-                title="附加当前分镜视频"
-              >
-                <Video size={11} />
-                <span>视频</span>
-              </button>
-            )}
             {/* 模型选择下拉（含上下文窗口设置，与设置页共享 ai_assistant_settings_v1） */}
             <div className="relative">
               <button
@@ -3018,30 +2833,9 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             </button>
             {isLoading ? (
               <button
-                onClick={() => {
-                  // 中断当前流式输出
-                  if (streamingId) {
-                    // 通过更新消息状态标记为已中断
-                    const currentSid = currentSessionIdRef.current;
-                    if (currentSid) {
-                      updateSessionMessages(currentSid, (prev) => {
-                        const lastMsg = prev[prev.length - 1];
-                        if (lastMsg?.role === 'assistant' && lastMsg.id === streamingId) {
-                          return prev.map((m) =>
-                            m.id === streamingId
-                              ? { ...m, content: m.content + '\n\n[已中断]' }
-                              : m
-                          );
-                        }
-                        return prev;
-                      });
-                      setSessionStreaming(currentSid, null);
-                      setSessionLoading(currentSid, false);
-                    }
-                  }
-                }}
+                onClick={handleStopGenerating}
                 className="p-1 rounded-md bg-red-500 text-white hover:opacity-90 transition-opacity animate-pulse"
-                title="中断输出"
+                title="中断当前任务"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                   <rect x="6" y="6" width="12" height="12" rx="2" />
@@ -3063,32 +2857,6 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
       {/* ─ Input area ──────────────────────────────────────── */}
       {/* Model + input consolidated above */}
-
-      {/* Hidden file inputs */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        className="hidden"
-        multiple
-        accept="image/*,video/*,.pdf,.txt,.doc,.docx"
-        onChange={handleFileChange}
-      />
-      <input
-        ref={imageInputRef}
-        type="file"
-        className="hidden"
-        multiple
-        accept="image/*"
-        onChange={handleImageChange}
-      />
-      <input
-        ref={scriptInputRef}
-        type="file"
-        className="hidden"
-        multiple
-        accept=".txt,.md,.markdown,.fountain,.fdx,text/plain"
-        onChange={handleScriptChange}
-      />
 
       {/* History modal */}
       {/* History modal */}

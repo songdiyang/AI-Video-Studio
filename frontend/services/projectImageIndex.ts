@@ -15,7 +15,13 @@ export interface ProjectImageEntry {
 
 export interface ImageIndexSources {
   characters?: Array<{ name?: string; image_url?: string }>;
-  studios?: Array<{ name?: string; cover_image_url?: string; nine_grid_image_url?: string }>;
+  studios?: Array<{
+    name?: string;
+    cover_image_url?: string;
+    nine_grid_image_url?: string;
+    scene_image_url?: string;
+    environment_images?: Array<{ id?: number; name?: string; image_url?: string }>;
+  }>;
   locations?: Array<{ name?: string; image_url?: string }>;
   props?: Array<{ name?: string; image_url?: string }>;
   scenes?: Array<{ id: number; index?: number; first_frame_url?: string; last_frame_url?: string }>;
@@ -28,7 +34,13 @@ export function buildProjectImageIndex(src: ImageIndexSources): ProjectImageEntr
   });
   (src.studios || []).forEach((s) => {
     if (s.cover_image_url) out.push({ group: '场景库', label: `场景「${s.name}」封面`, url: s.cover_image_url });
+    if (s.scene_image_url) out.push({ group: '场景库', label: `场景「${s.name}」已选场景图`, url: s.scene_image_url });
     if (s.nine_grid_image_url) out.push({ group: '场景库', label: `场景「${s.name}」九宫格`, url: s.nine_grid_image_url });
+    for (const env of (s.environment_images || [])) {
+      if (env?.image_url) {
+        out.push({ group: '场景库', label: `场景「${s.name}」环境「${env.name || '环境'}」正面照`, url: env.image_url });
+      }
+    }
   });
   (src.locations || []).forEach((l) => {
     if (l.image_url) out.push({ group: '分镜地点', label: `地点「${l.name}」图`, url: l.image_url });

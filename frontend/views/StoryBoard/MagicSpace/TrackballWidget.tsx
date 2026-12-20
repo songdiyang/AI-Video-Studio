@@ -16,10 +16,6 @@ interface TrackballWidgetProps {
 // 3x3 matrix operations
 type Mat3 = number[];
 
-function identityMat3(): Mat3 {
-  return [1, 0, 0, 0, 1, 0, 0, 0, 1];
-}
-
 function multiplyMat3(a: Mat3, b: Mat3): Mat3 {
   const r = new Array(9).fill(0);
   for (let i = 0; i < 3; i++) {
@@ -77,7 +73,6 @@ function project(point: [number, number, number], matrix: Mat3, r: number): [num
   const [x, y, z] = point;
   const rx = matrix[0] * x + matrix[1] * y + matrix[2] * z;
   const ry = matrix[3] * x + matrix[4] * y + matrix[5] * z;
-  const rz = matrix[6] * x + matrix[7] * y + matrix[8] * z;
   // Orthographic projection with depth fading
   const scale = r;
   return [rx * scale, -ry * scale]; // flip y for SVG
@@ -146,38 +141,6 @@ const TrackballWidget: React.FC<TrackballWidgetProps> = ({
     window.addEventListener('mouseup', handleMouseUp);
   }, [matrix, onChange, disabled]);
 
-  // Generate cube edge with depth-based styling
-  const generateCubeEdge = (
-    p1: [number, number, number],
-    p2: [number, number, number],
-    color: string,
-    key: string
-  ) => {
-    const [sx, sy] = project(p1, matrix, r);
-    const [ex, ey] = project(p2, matrix, r);
-    // Average depth of the two endpoints
-    const d1 = matrix[6] * p1[0] + matrix[7] * p1[1] + matrix[8] * p1[2];
-    const d2 = matrix[6] * p2[0] + matrix[7] * p2[1] + matrix[8] * p2[2];
-    const avgDepth = (d1 + d2) / 2;
-    const isFront = avgDepth >= 0;
-    const opacity = isFront ? 0.7 : 0.2;
-    const width = isFront ? 1.5 : 0.8;
-
-    return (
-      <line
-        key={key}
-        x1={cx + sx}
-        y1={cy + sy}
-        x2={cx + ex}
-        y2={cy + ey}
-        stroke={color}
-        strokeWidth={width}
-        strokeLinecap="round"
-        opacity={opacity}
-      />
-    );
-  };
-
   // Generate axis arrow
   const generateAxisLine = (axis: [number, number, number], color: string) => {
     const start: [number, number, number] = [0, 0, 0];
@@ -209,12 +172,6 @@ const TrackballWidget: React.FC<TrackballWidgetProps> = ({
     [-s, -s, -s], [s, -s, -s], [s, s, -s], [-s, s, -s], // back face (z=-s)
     [-s, -s,  s], [s, -s,  s], [s, s,  s], [-s, s,  s], // front face (z=+s)
   ];
-  const cubeEdges: [number, number, string][] = [
-    [0, 1, 'back-bottom'], [1, 2, 'back-right'], [2, 3, 'back-top'], [3, 0, 'back-left'],
-    [4, 5, 'front-bottom'], [5, 6, 'front-right'], [6, 7, 'front-top'], [7, 4, 'front-left'],
-    [0, 4, 'left-bottom'], [1, 5, 'right-bottom'], [2, 6, 'right-top'], [3, 7, 'left-top'],
-  ];
-
   // Generate a filled cube face with depth-based styling
   const generateCubeFace = (
     vertexIndices: number[],

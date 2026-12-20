@@ -1,6 +1,6 @@
 # aivs-mcp · AI Video Studio 的 MCP 服务
 
-把本地工程（剧本 / 分镜 / 角色 / 道具 / 影棚 / 快照）以
+把本地工程（剧本 / 分镜 / 角色 / 角色状态 / 道具 / 影棚 / 快照）以
 [Model Context Protocol](https://modelcontextprotocol.io) 开放给**任意外部智能体**：
 Claude Desktop、Cursor、Cline、自研 Agent 等只需接一个 stdio MCP 服务，
 即可读写 AI Video Studio 的工程数据。
@@ -21,8 +21,8 @@ cd mcp-server
 npm install
 
 # 或打包后全局安装（给其它机器/其它软件用）
-npm pack                       # 产出 aivs-mcp-1.0.0.tgz
-npm install -g ./aivs-mcp-1.0.0.tgz
+npm pack                       # 产出 aivs-mcp-1.1.0.tgz
+npm install -g ./aivs-mcp-1.1.0.tgz
 # 之后命令为 aivs-mcp（等价于 node server.mjs）
 ```
 
@@ -55,17 +55,21 @@ npm install -g ./aivs-mcp-1.0.0.tgz
 | 工具 | 说明 | 破坏性 |
 | --- | --- | --- |
 | `list_projects` | 列出本地工程（可传 root） | 否 |
-| `project_summary` | 清单 + 剧本/分镜/角色/道具/影棚/快照数量 | 否 |
+| `project_summary` | 清单 + 剧本/分镜/角色/状态/道具/影棚/快照数量 | 否 |
 | `call_api` | 调用桌面应用开发者接口（需应用在线，自动带本机 token） | 视具体接口 |
 | `update_project_meta` | 改工程名/描述 | 否 |
-| `list_scenes` / `read_scene` | 分镜列表（分页）/ 单条完整记录 | 否 |
-| `create_scene` | 末尾新建分镜（描述、时长） | 否 |
-| `update_scene` | 改描述/提示词/时长/地点/景别/情绪/台词/出场角色道具 | 否 |
-| `update_scene_dialogues` | 台词数组（一行一个说话人，禁止行内「某某：」前缀） | 否 |
+| `list_scenes` / `read_scene` | 分镜列表（台词/旁白/角色/生成状态）/ 单条完整记录 | 否 |
+| `create_scene` | 末尾新建分镜（描述/时长/角色/地点/景别/旁白/首尾帧与视频提示词） | 否 |
+| `update_scene` | 改描述/出图·首帧·尾帧·视频提示词/时长/地点/景别/情绪/旁白/出场角色道具 | 否 |
+| `update_scene_dialogues` | 结构化台词（一行一个说话人；禁止行内「某某：」前缀） | 否 |
 | `delete_scene` | 删除分镜 | **是（confirm + 自动快照）** |
 | `list_scripts` / `read_script` / `update_script` | 剧本列表 / 全文 / 改标题正文 | 否 |
 | `list_characters` / `read_character` / `create_character` / `update_character` | 角色资产 CRUD（只写设定，不触发生图） | 否 |
-| `delete_character` | 删除角色 | **是（confirm + 自动快照）** |
+| `delete_character` | 删除角色并级联清理状态/服装/设定图、解除分镜绑定 | **是（confirm + 自动快照）** |
+| `list_character_states` / `read_character_state` | 角色状态列表 / 完整记录（含自定义属性变量） | 否 |
+| `create_character_state` | 白膜三视图完成后新建派生状态（可写 `custom_attributes`） | 否 |
+| `update_character_state` | 改状态的名称/外貌/表演参数/标签/属性变量 | 否 |
+| `delete_character_state` | 删除单个角色状态（含白膜） | **是（confirm + 自动快照）** |
 | `list_props` / `list_studios` | 道具 / 影棚只读摘要 | 否 |
 | `read_project_settings` | 工程生成设置（美术风格/写手等） | 否 |
 | `create_snapshot` / `list_snapshots` | 手动快照 / 快照列表 | 否 |
@@ -77,6 +81,7 @@ npm install -g ./aivs-mcp-1.0.0.tgz
 > 「列出我的工程」→ `list_projects`
 > 「看看《悲伤后遗症》第 1 个分镜」→ `project_summary` → `read_scene`
 > 「把第 2 分区描述改成雨夜霓虹，并补两句台词」→ `update_scene` + `update_scene_dialogues`
+> 「给这个角色加一个『雨夜』状态，情绪紧张、手里提着油灯」→ `list_character_states`（确认白膜齐备）→ `create_character_state`（`custom_attributes:[{key:"情绪",value:"紧张"},{key:"手持",value:"油灯"}]`）
 > 「删掉第 5 个分镜」→ `delete_scene`（confirm=true，自动快照）
 > 「用应用给这个工程生成一集剧本并拆分分镜」→ `call_api` POST `/api/scripts/generate` → `call_api` POST `/api/storyboards/auto-generate/{scriptId}`
 
@@ -107,9 +112,11 @@ curl -X POST -H "Authorization: Bearer <token>" -H "Content-Type: application/js
 
 ## 安全模型
 
-1. **快照先行**：删除分镜/角色前自动快照；快照目录与 Rust `snapshots.rs` 同布局
+1. **快照先行**：删除分镜/角色/角色状态前自动快照；快照目录与 Rust `snapshots.rs` 同布局
    （`snapshots/<id>/{data/,project.json,meta.json}`），应用内可直接恢复。
 2. **可写面收敛**：每个工具只接受白名单字段；未知字段直接报错而不是静默丢弃。
+   角色状态的媒体地址与生成状态由应用回写，MCP 只改文字设定。
+   状态属性变量 `custom_attributes` 支持 `[{key,value}]` 或 JSON 字符串，落库格式与应用一致。
 3. **路径校验**：任何文件操作被限制在工程目录内，`../` 越界直接拒绝。
 4. **不碰素材**：`media/` 只作为既有引用出现，MCP 不会写/删素材文件。
 5. **生成动作按需外放**：本服务的直读写工具始终不触发付费生成；桌面应用在线时，
@@ -125,8 +132,8 @@ curl -X POST -H "Authorization: Bearer <token>" -H "Content-Type: application/js
 ## 自测
 
 ```bash
-npm test     # 数据层 9 例（临时夹具，覆盖快照/白名单/越界/台词清洗）
-npm run smoke # MCP 协议级冒烟：真实 stdio 客户端 initialize→tools/list→tools/call
+npm test     # 数据层 11 例（临时夹具，覆盖快照/白名单/越界/台词清洗/属性变量）
+npm run smoke # MCP 协议级冒烟：真实 stdio 客户端 initialize→tools/list→tools/call（含角色状态与台词写回）
 
 # 对真实工程联调（只读巡检）
 npm run demo -- --project 末日求生

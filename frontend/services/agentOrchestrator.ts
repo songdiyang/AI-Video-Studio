@@ -51,6 +51,13 @@ export interface AgentLoopPorts {
   fetchScenes(): Promise<Array<{ dialogues?: Array<{ character?: string }> }>>;
   isTaskRequest(text: string): boolean;
   tracker: AgentTracker;
+  /**
+   * 「挂载到任务结束」：等待本轮启动的后台长任务到达终态并返回核验摘要。
+   * 不提供时维持旧行为（只回喂"已启动"）。
+   */
+  waitForLongTasks?(jobIds: string[], onProgress: (text: string) => void): Promise<string>;
+  /** 用户中断：每轮开始/每个动作执行前检查，返回 true 时尽快收敛 */
+  shouldAbort?(): boolean;
   /** 每轮规划出动作后刷新对话栏进度文案 */
   onRoundPlan(round: number, count: number, summary: string): void;
   /** generate_script 启动：行为卡片接管，移除规划消息 */
@@ -176,6 +183,11 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
   let finalStatus: AgentLoopState['status'] = 'done';
 
   for (let round = startRound; round < MAX_ROUNDS; round++) {
+    if (ports.shouldAbort?.()) {
+      finalStatus = 'interrupted';
+      roundReply = roundReply || '已中断';
+      break;
+    }
     // 续跑首轮也要刷新：落盘时的上下文早已过期
     if (round > 0 || resume) liveContext = await ports.refreshContext();
     emitState('running', round);
@@ -238,9 +250,12 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
 
     // 执行动作，收集观察结果
     const observations: string[] = [];
+    // 本轮启动的后台长任务：由 waitForLongTasks 挂载到终态后再交还模型
+    const startedJobs: Array<{ jobId: string; label: string }> = [];
     roundImages = []; // 本轮内联的图片，随观察消息一起回喂
     let askedUser = false;
     for (const a of actions) {
+      if (ports.shouldAbort?.()) break;
       const label = a.label || a.action;
       // ask：生成澄清卡片并暂停整个 agent 循环；选项或自定义回答会作为下一条用户消息回传。
       if (a.action === 'ask') {
@@ -325,14 +340,22 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
         const logIndex = executedLog.length;
         executedLog.push(failed ? `✗ ${label}` : `✓ ${label}`);
         const isTask = TASK_ACTIONS.has(a.action);
+        // 所有返回 jobId 的动作都挂了后台任务卡片（白膜/九宫格/道具图等也在此列）；
+        // generate_script 的 handleAction 内部已轮询到终态，不再二次等待。
+        const jobResult = result && typeof result === 'object' && result.jobId != null && a.action !== 'generate_script';
         if (failed) {
           // 动作明确失败：回喂真实失败原因（handleAction 已跳过挂卡片）
           observations.push(`执行「${label}」失败：${actionErrorText(result) || '任务启动失败'}`);
-        } else if (isTask && result && result.jobId) {
-          // 后台任务已提交：进度卡片由 handleAction 挂载并实时更新，此处据实回报
-          observations.push(
-            `已在后台启动「${label}」（工作流 #${result.jobId}），进度将实时显示在对话中并在完成后自动更新。请告知用户任务已开始、可在对话卡片查看进度，不要虚构具体的分镜/图片/视频数量。`,
-          );
+        } else if (jobResult) {
+          // 后台任务已提交：进度卡片由 handleAction 挂载并实时更新。
+          // 有等待端口时先不回报"已启动"，等任务真正结束后统一回喂核验结果。
+          if (ports.waitForLongTasks) {
+            startedJobs.push({ jobId: String(result.jobId), label });
+          } else {
+            observations.push(
+              `已在后台启动「${label}」（工作流 #${result.jobId}），进度将实时显示在对话中并在完成后自动更新。请告知用户任务已开始、可在对话卡片查看进度，不要虚构具体的分镜/图片/视频数量。`,
+            );
+          }
         } else if (isTask && result && result.sceneCount != null) {
           // 离线分镜拆分同步完成：不直接相信返回的 sceneCount，回读工程文档核验是否真的落库
           const after = input.hasProject ? await ports.fetchScenes() : [];
@@ -422,6 +445,25 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
 
     // 剧本失败已在行为卡片内收敛，不再让模型把错误详情改写成普通聊天消息。
     if (scriptGenerationFailed) { finalStatus = 'script'; break; }
+
+    // 挂载到任务结束：本轮启动的后台任务等到达终态并核验后才交还模型，
+    // 避免长任务还在跑时模型就收敛出最终回复（用户只看到「已开始」）。
+    if (startedJobs.length > 0 && ports.waitForLongTasks && !ports.shouldAbort?.()) {
+      ports.tracker.start(`等待后台任务结束（${startedJobs.map((j) => j.label).join('、')}）…`);
+      try {
+        const summary = await ports.waitForLongTasks(
+          startedJobs.map((j) => j.jobId),
+          (text) => ports.tracker.touch(text),
+        );
+        ports.tracker.complete('后台任务已结束，继续核验与规划');
+        observations.push(summary);
+      } catch (e) {
+        ports.tracker.fail(toErrorMessage(e) || '等待后台任务失败');
+        observations.push(
+          `等待后台任务结束时出错：${toErrorMessage(e) || e}。请用 get_task_status 核验真实进度后再回复，不得宣称完成。`,
+        );
+      }
+    }
 
     // 已向用户提问 → 结束本轮循环，把提问作为最终回复交还用户输入。
     if (askedUser) { finalStatus = 'ask'; break; }

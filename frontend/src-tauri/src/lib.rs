@@ -136,6 +136,7 @@ pub fn run() {
       media_export::native_ffmpeg_export,
       media_export::save_export_file,
       media_export::save_media_bytes,
+      media_export::export_videos_zip,
       windows::open_project_window,
       windows::claim_project_window,
       
@@ -153,6 +154,7 @@ pub fn run() {
 
       // AI 厂商代理（规避 CORS）与可灵签名
       ai_proxy,
+      ai_proxy_stream,
       kling_sign_jwt,
 
       // 开发者 API 桥（前端注册监听后置 ready；前端回执 HTTP 响应）

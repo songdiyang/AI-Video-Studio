@@ -12,7 +12,7 @@ const source = readFileSync(fileURLToPath(new URL('./sceneDialogues.ts', import.
 const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { normalizeSceneDialogues, enforceSceneDialogues } = await import(
+const { normalizeSceneDialogues, enforceSceneDialogues, findSpeakerPrefixes } = await import(
   'data:text/javascript;base64,' + Buffer.from(js, 'utf8').toString('base64')
 );
 
@@ -52,6 +52,13 @@ test('说话人带括号修饰时归位；对不上的名字上报为 unknown', 
 test('正文里的冒号（名字超过 6 字）不会被误当成说话人', () => {
   const { lines } = normalizeSceneDialogues({ dialogue: '菜单上写着价格：30 元。' }, cast);
   assert.deepEqual(lines.map((l) => l.line), ['菜单上写着价格：30 元。']);
+});
+
+test('编辑器前缀校验与拆分同口径：正文中间/长串冒号不误报，句子前后的名字可识别', () => {
+  assert.deepEqual(findSpeakerPrefixes('菜单上写着价格：30 元。'), []);
+  assert.deepEqual(findSpeakerPrefixes('他转过身来告诉我：别动。'), []);
+  assert.deepEqual(findSpeakerPrefixes('老李：别拧了。'), ['老李']);
+  assert.deepEqual(findSpeakerPrefixes('老李（低声）：别拧了。顾北：不拧。'), ['老李', '顾北']);
 });
 
 test('已规范的台词原样保留，不产生额外拆行', () => {

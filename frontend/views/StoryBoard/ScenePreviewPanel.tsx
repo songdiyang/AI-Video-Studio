@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Textarea, Chip, Select, SelectItem } from '@heroui/react';
-import { ImageIcon, Video, Film, Camera, Users, MapPin, Zap, X, Trash2, ZoomIn, ZoomOut, RotateCw, Maximize2, Blocks, ChevronDown, ChevronUp, History, Loader2, Pencil, Check, Plus, Search, Sparkles, Clock, Star, Shirt, Package } from 'lucide-react';
+import { Button } from '@heroui/react';
+import { ImageIcon, Video, Film, Camera, Users, MapPin, Zap, X, Trash2, ZoomIn, ZoomOut, RotateCw, Maximize2, Blocks, ChevronDown, History, Loader2, Pencil, Check, Plus, Search, Sparkles, Clock, Star, Shirt, Package } from 'lucide-react';
 import { StoryboardScene, DialogueLine } from './useSceneManager';
 import { TaskState } from '../../hooks/useTaskRunner';
 import MagicSpacePanel, { CameraGenerateParams, PaintGenerateParams, SketchGenerateParams } from './MagicSpace';
@@ -10,7 +10,6 @@ import { useToast } from '../../contexts/ToastContext';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import { validateFrameReadiness, formatValidationMessage, type ValidationIssue } from './utils/validateFrameReadiness';
 import BlockEditor from './BlockEditor';
-import FrameHistoryPanel from './FrameHistoryPanel';
 import { BlockEditorState } from './BlockEditor/types/blockTypes';
 import { bustCache } from '../../services/mediaCache';
 import { getVideoModelCapabilities } from '../../services/localAI';
@@ -759,7 +758,7 @@ const DescriptionEditor: React.FC<{
   multimodalModel?: string;
   onUpdateBaseDescription?: (baseDescription: string) => Promise<boolean>;
   onUpdateDescription?: (description: string) => Promise<boolean>;
-}> = ({ scene, projectId, multimodalModel, onUpdateBaseDescription, onUpdateDescription }) => {
+}> = ({ scene, projectId, multimodalModel, onUpdateBaseDescription }) => {
   const [text, setText] = useState(scene.baseDescription || scene.description || '');
   const [isSaving, setIsSaving] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
@@ -1056,14 +1055,11 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
   onGenerateWithPaint,
   onGenerateWithSketch,
   multimodalModel,
-  onMultimodalModelChange,
 
   onUpdateScene,
   onUpdateDuration,
   imageTask,
   videoTask,
-  directorSpaceOpen,
-  onDirectorSpaceToggle,
   models = [],
   imageModel: propImageModel,
   videoModel: propVideoModel,
@@ -1109,22 +1105,6 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
       else if (typeof handle === 'number') clearTimeout(handle);
     };
   }, []);
-
-  // 模型过滤
-  const imageModels = useMemo(() => {
-    const uniqueMap = new Map<string, typeof models[number]>();
-    models.filter(m => (m.type || m.category)?.toUpperCase() === 'IMAGE').forEach(m => {
-      if (!uniqueMap.has(m.name)) uniqueMap.set(m.name, m);
-    });
-    return Array.from(uniqueMap.values());
-  }, [models]);
-  const videoModels = useMemo(() => {
-    const uniqueMap = new Map<string, typeof models[number]>();
-    models.filter(m => (m.type || m.category)?.toUpperCase() === 'VIDEO').forEach(m => {
-      if (!uniqueMap.has(m.name)) uniqueMap.set(m.name, m);
-    });
-    return Array.from(uniqueMap.values());
-  }, [models]);
 
   // 当前选中视频模型的时长能力范围（供分镜时长选择器使用）
   const videoDurationRange: DurationRange = useMemo(() => {
@@ -1402,31 +1382,6 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
     }
   };
 
-  // 删除帧（全部）
-  const handleDeleteFrames = useCallback(async () => {
-    if (!scene) return;
-    if (scene.isLocked) {
-      showToast('该分镜已锁定，请先解锁后再删除帧', 'warning');
-      return;
-    }
-    try {
-      await fetch(`/api/storyboards/${scene.id}/media`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ startFrame: null, endFrame: null })
-      });
-      if (onUpdateScene) {
-        onUpdateScene({ startFrame: undefined, endFrame: undefined, imageUrl: undefined });
-      }
-      showToast('已删除首尾帧', 'success');
-    } catch (err) {
-      console.error('[ScenePreviewPanel] 删除首尾帧失败:', err);
-      showToast('删除失败', 'error');
-    }
-  }, [scene, onUpdateScene, showToast]);
-
   // 独立删除首帧
   const handleDeleteFirstFrame = useCallback(async () => {
     if (!scene) return;
@@ -1564,7 +1519,6 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
 
   // 判断当前显示的媒体
   const hasFrames = scene.startFrame || scene.endFrame;
-  const hasVideo = !!scene.videoUrl;
   // 优先使用预览的帧 URL（如果有），否则使用场景的当前帧
   const currentFrame = previewFrameUrl && previewFrameType === (showStartFrame ? 'first' : 'last')
     ? previewFrameUrl

@@ -2,18 +2,14 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { EditorSessionHandle } from '../ContentEditorPanel';
 import TabBar, { TabItem } from '../TabBar';
 import TabContent from '../TabContent';
-import BottomPanel from '../BottomPanel';
-import { BottomPanelTabBar, HubSearchInput, ResourceHub, type BottomPanelTabItem, type HubViewTab, type HubCharacterItem, type HubStudioItem } from '../BottomPanel/ResourceHub';
 import { Clapperboard, Users, MapPin, Film } from 'lucide-react';
 import ScenePreviewPanel, { type ScenePreviewPanelProps } from '../../views/StoryBoard/ScenePreviewPanel';
-import DirectorSpace from '../DirectorSpace';
 import { AnimaticPreview } from '../../views/StoryBoard/AnimaticPreview';
 import AssetEditor from '../AssetEditor';
 import Settings from '../../views/Settings';
 import ScriptWorkshop from '../ScriptWorkshop';
 import VideoComposition from '../../views/VideoComposition';
 import { StoryboardScene } from '../../views/StoryBoard/useSceneManager';
-import { useAIAssistantUI } from '../../contexts/AIAssistantContext';
 
 interface PreviewEditorProps {
   scenes: StoryboardScene[];
@@ -89,14 +85,6 @@ const getSettingsTabStorageKey = (projectId: number | null | undefined) => getSt
 // 剧本生成标签页持久化
 const getScriptGenerateStorageKey = (projectId: number | null | undefined) => getStorageKey('preview_editor_script_generate', projectId);
 
-// 旧版本 key（用于迁移和清理）
-const LEGACY_TABS_STORAGE_KEY = 'preview_editor_tabs';
-const LEGACY_ACTIVE_TAB_STORAGE_KEY = 'preview_editor_active_tab';
-const LEGACY_TABS_VERSION_KEY = 'preview_editor_tabs_version';
-const LEGACY_ASSET_TABS_STORAGE_KEY = 'preview_editor_asset_tabs';
-const LEGACY_ASSET_ACTIVE_TAB_STORAGE_KEY = 'preview_editor_asset_active_tab';
-const LEGACY_ASSET_TAB_DATA_STORAGE_KEY = 'preview_editor_asset_tab_data';
-
 /** 单例工具标签：存在态由各自布尔值维护，激活态由 activeToolTabId 维护 */
 type ToolTabId = 'settings' | 'teams' | 'script-generate' | 'composition';
 
@@ -116,10 +104,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
   onScriptGenerated,
   projectId,
 }) => {
-  const { bottomPanelOpen, openBottomPanel, closeBottomPanel } = useAIAssistantUI();
-  // 底部面板视图：编辑区（导演空间/嵌入编辑器 Portal 宿主）与角色/影棚/分镜聚合视图
-  const [bottomView, setBottomView] = useState<'edit' | HubViewTab>('edit');
-  const [hubFilter, setHubFilter] = useState('');
   const [sceneTabs, setSceneTabs] = useState<TabItem[]>([]);
   // 当前已水合的工程：持久化只在 hydratedProjectId === projectId 时写入
   const [hydratedProjectId, setHydratedProjectId] = useState<number | null>(null);
@@ -129,7 +113,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
   const initialSceneSyncRef = useRef(false);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [currentScriptId, setCurrentScriptId] = useState<number | null>(scriptId || null);
-  const [bottomEditorHost, setBottomEditorHost] = useState<HTMLDivElement | null>(null);
   const [switchingTarget, setSwitchingTarget] = useState(false);
   const editorHandle = useRef<EditorSessionHandle | null>(null);
   const switching = useRef(false);
@@ -251,48 +234,13 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
       const versionKey = getTabsVersionKey(projectId);
       const savedVersion = localStorage.getItem(versionKey);
 
-      // 版本不匹配或首次使用新版本，尝试迁移旧数据
+      // 版本不匹配：不迁移旧格式，直接清空该工程的标签页持久化后重建
       if (savedVersion !== String(CURRENT_TABS_VERSION)) {
-        // 先尝试从旧版本全局 key 迁移数据
-        const legacyTabs = localStorage.getItem(LEGACY_TABS_STORAGE_KEY);
-        const legacyActiveTab = localStorage.getItem(LEGACY_ACTIVE_TAB_STORAGE_KEY);
-        const legacyAssetTabs = localStorage.getItem(LEGACY_ASSET_TABS_STORAGE_KEY);
-        const legacyAssetActive = localStorage.getItem(LEGACY_ASSET_ACTIVE_TAB_STORAGE_KEY);
-        const legacyAssetData = localStorage.getItem(LEGACY_ASSET_TAB_DATA_STORAGE_KEY);
-
-        if (legacyTabs) {
-          localStorage.setItem(getTabsStorageKey(projectId), legacyTabs);
-          localStorage.removeItem(LEGACY_TABS_STORAGE_KEY);
-        }
-        if (legacyActiveTab) {
-          localStorage.setItem(getActiveTabStorageKey(projectId), legacyActiveTab);
-          localStorage.removeItem(LEGACY_ACTIVE_TAB_STORAGE_KEY);
-        }
-        if (legacyAssetTabs) {
-          localStorage.setItem(getAssetTabsStorageKey(projectId), legacyAssetTabs);
-          localStorage.removeItem(LEGACY_ASSET_TABS_STORAGE_KEY);
-        }
-        if (legacyAssetActive) {
-          localStorage.setItem(getAssetActiveTabStorageKey(projectId), legacyAssetActive);
-          localStorage.removeItem(LEGACY_ASSET_ACTIVE_TAB_STORAGE_KEY);
-        }
-        if (legacyAssetData) {
-          localStorage.setItem(getAssetTabDataStorageKey(projectId), legacyAssetData);
-          localStorage.removeItem(LEGACY_ASSET_TAB_DATA_STORAGE_KEY);
-        }
-
-        // 清理旧版本按 scriptId 隔离的数据
-        const keysToRemove: string[] = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key && key.startsWith(LEGACY_TABS_STORAGE_KEY + '_script_')) {
-            keysToRemove.push(key);
-          }
-        }
-        keysToRemove.forEach(key => localStorage.removeItem(key));
-        localStorage.removeItem(LEGACY_TABS_VERSION_KEY);
-
-        // 设置新版本号
+        localStorage.removeItem(getTabsStorageKey(projectId));
+        localStorage.removeItem(getActiveTabStorageKey(projectId));
+        localStorage.removeItem(getAssetTabsStorageKey(projectId));
+        localStorage.removeItem(getAssetActiveTabStorageKey(projectId));
+        localStorage.removeItem(getAssetTabDataStorageKey(projectId));
         localStorage.setItem(versionKey, String(CURRENT_TABS_VERSION));
       }
 
@@ -1215,70 +1163,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
   const activeTab = tabs.find(t => t.id === resolvedActiveTabId) ?? null;
 
   // 分镜保存/生成回调由 PreviewEditorPlugin 按目标 sceneId 绑定，避免 selectedScene 滞后写错对象。
-  const sceneEditorProps = useMemo(() => {
-    const sceneId = activeTab?.type === 'scene' ? parseInt(activeTab.id.replace('scene-', ''), 10) : NaN;
-    const scene = Number.isFinite(sceneId) ? scenes.find(s => s.id === sceneId) : undefined;
-    if (!scene) return null;
-    return {
-      scene,
-      props: {
-        ...directorSpaceProps,
-        onRegisterEditor: registerEditor,
-      },
-    };
-  }, [activeTab, scenes, directorSpaceProps, registerEditor]);
-
-  // 仅「分镜标签」与「非剧本资产标签」有实质底部内容（导演空间 / 资产关联分镜）。
-  // 设置、团队、扩展详情、剧本生成等整页型标签隐藏底部面板，让内容铺满整个区域，
-  // 消除残留的「无可用的工作区域」，明确设置的模态为全屏标签页。
-  // 剧本标签页为沉浸式写作面，正文直接在标签页内编辑，不再需要底部编辑宿主。
-  const hasBottomWorkArea =
-    activeTab?.type === 'scene' ||
-    activeTab?.type === 'asset';
-
-  // 底部编辑宿主必须先存在，内容编辑器才会 Portal 进去；折叠只隐藏，不卸载草稿。
-  useEffect(() => {
-    if (!hasBottomWorkArea || !bottomPanelOpen) return;
-    const host = document.getElementById('content-editor-bottom-host');
-    if (host) setBottomEditorHost(host as HTMLDivElement);
-  }, [hasBottomWorkArea, bottomPanelOpen]);
-
-  // 切换主标签页时回到底部编辑视图，保持「打开分镜即见导演空间」的原有行为
-  useEffect(() => {
-    setBottomView('edit');
-  }, [activeTab?.id]);
-
-  // 聚合视图数据源：直接复用工作台已加载的项目资源，底部面板不另行发起加载
-  const hubCharacters = (directorSpaceProps.projectCharacters ?? []) as HubCharacterItem[];
-  const hubStudios = (directorSpaceProps.projectScenes ?? []) as HubStudioItem[];
-  const bottomViewTabs = useMemo<BottomPanelTabItem[]>(() => [
-    ...(hasBottomWorkArea
-      ? [{ id: 'edit', label: sceneEditorProps ? '导演空间' : '编辑区', icon: <Clapperboard className="w-3 h-3" />, title: '当前标签页的内容编辑器' }]
-      : []),
-    { id: 'characters', label: '角色', icon: <Users className="w-3 h-3" />, count: hubCharacters.length },
-    { id: 'studios', label: '影棚', icon: <MapPin className="w-3 h-3" />, count: hubStudios.length },
-    { id: 'storyboards', label: '分镜', icon: <Film className="w-3 h-3" />, count: scenes.length },
-  ], [hasBottomWorkArea, sceneEditorProps, hubCharacters.length, hubStudios.length, scenes.length]);
-
-  const handleBottomViewChange = useCallback((id: string) => {
-    setBottomView(id as 'edit' | HubViewTab);
-    // 从折叠状态切到聚合视图时自动拉起面板，保证视图可见
-    if (id !== 'edit' && !bottomPanelOpen) openBottomPanel();
-  }, [bottomPanelOpen, openBottomPanel]);
-
-  const handleHubEditCharacter = useCallback((character: HubCharacterItem) => {
-    window.dispatchEvent(new CustomEvent('openAssetEditTab', {
-      detail: { assetType: 'character', assetId: character.id, assetName: character.name, initialData: character },
-    }));
-  }, []);
-  const handleHubEditStudio = useCallback((studio: HubStudioItem) => {
-    window.dispatchEvent(new CustomEvent('openAssetEditTab', {
-      detail: { assetType: 'scene', assetId: studio.id, assetName: studio.name, initialData: studio },
-    }));
-  }, []);
-  const handleHubOpenStoryboard = useCallback((sceneId: number) => {
-    window.dispatchEvent(new CustomEvent('openSceneTab', { detail: { sceneId } }));
-  }, []);
 
   return (
     <div className="flex flex-col h-full bg-(--bg-app) min-h-0">
@@ -1309,7 +1193,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
                 key={sceneId}
                 scene={scene}
                 sceneIndex={sceneIndex}
-                hideDirectorSpace={true}
                 {...scenePreviewProps}
               />
             ) : null;
@@ -1337,7 +1220,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
                 onSelectScene={(sceneId) => {
                   onSelectScene(sceneId);
                 }}
-                editorPortalTarget={bottomEditorHost}
                 onRegisterEditor={registerEditor}
                 onSaved={(data) => {
                   if (!data?.name) return;
@@ -1405,55 +1287,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
           )}
         </TabContent>
 
-        {/* 底部面板：编辑区 + 角色/影棚/分镜聚合视图；编辑宿主切换视图时只隐藏不卸载草稿 */}
-        {(hasBottomWorkArea || bottomView !== 'edit') && (
-        <BottomPanel
-          collapsed={!bottomPanelOpen}
-          onCollapsedChange={(collapsed) => {
-            // 拖拽折叠/拉起时同步全局开关，避免顶部工具栏按钮状态与面板实际状态脱节
-            if (collapsed) closeBottomPanel();
-            else openBottomPanel();
-          }}
-          allowFullExpand={true}
-          defaultHeight={280}
-          minHeight={160}
-        >
-          <div className="flex h-full min-h-0 flex-col">
-            <BottomPanelTabBar
-              tabs={bottomViewTabs}
-              active={bottomView}
-              onChange={handleBottomViewChange}
-              trailing={bottomView !== 'edit' ? <HubSearchInput value={hubFilter} onChange={setHubFilter} /> : undefined}
-            />
-            <div className={`min-h-0 flex-1 ${bottomView === 'edit' ? '' : 'hidden'}`}>
-              <div ref={setBottomEditorHost} id="content-editor-bottom-host" className="h-full min-h-0 min-w-0">
-                {sceneEditorProps && (
-                  <DirectorSpace
-                    key={`director-${sceneEditorProps.scene.id}`}
-                    scene={sceneEditorProps.scene}
-                    {...sceneEditorProps.props}
-                  />
-                )}
-              </div>
-            </div>
-            {bottomView !== 'edit' && (
-              <ResourceHub
-                activeTab={bottomView}
-                filterText={hubFilter}
-                characters={hubCharacters}
-                studios={hubStudios}
-                storyboards={scenes}
-                currentSceneCharacters={sceneEditorProps?.scene.characters}
-                currentSceneLocation={sceneEditorProps?.scene.location}
-                activeStoryboardId={activeTab?.type === 'scene' ? sceneEditorProps?.scene.id : null}
-                onEditCharacter={handleHubEditCharacter}
-                onEditStudio={handleHubEditStudio}
-                onOpenStoryboard={handleHubOpenStoryboard}
-              />
-            )}
-          </div>
-        </BottomPanel>
-        )}
       </div>
     </div>
   );

@@ -10,7 +10,6 @@
 import {
   activePath,
   resolvePath,
-  assertProject,
   loadRestDoc,
   saveRestDoc,
   findById,
@@ -78,24 +77,98 @@ function cleanBaseAppearance(value: unknown): string {
     .join('，');
 }
 
+// 白膜 = 角色日常形象三视图：发型/体型/日常服饰全部保留（剧本中的常见形象），
+// 只剔除武器与手持剧情道具，避免持物破坏基准形象的一致性。
+const NON_DAILY_CLAUSE = /冰镐|步枪|手枪|枪械|枪支|武器|匕首|刀具|铁钎|弹药|爆炸物|手持|持握|扛着|提着|握着|挥舞|端着/i;
+// 画风归工程设置统一管理（生成时注入）；存量角色描述里混入的画风/渲染/材质词在提示词里剥离，避免重复注入。
+const STYLE_NOISE_CLAUSE = /(3D|三维|二维)?动画渲染|PBR|渲染风格|赛璐璐|写实电影|照片级|超写实|胶片质感|35mm胶片|水彩|水墨|赛博朋克|体积雾|全局光照|材质质感|风格化渲染/i;
+
+function cleanDailyAppearance(value: unknown): string {
+  return String(value || '')
+    .split(/[\n。；;，,]/)
+    .map((clause) => clause.trim())
+    .filter((clause) => clause && !NON_DAILY_CLAUSE.test(clause) && !STYLE_NOISE_CLAUSE.test(clause))
+    .join('，');
+}
+
 // 每张图只允许一个视角：提示词写「三视图」会被模型画成三视角拼图，
 // 正面参考图因此不是干净的正脸站姿，后续状态图与分镜一致性都会被带偏。
-const SINGLE_VIEW = '单一视角，画面只包含一个完整人物，不要拼图、不要多视图';
+const SINGLE_VIEW_HUMAN = '单一视角，画面只包含一个完整人物，不要拼图、不要多视图';
+const SINGLE_VIEW_ANIMAL = '单一视角，画面只包含一只完整动物，不要拼图、不要多视图，不要出现人物、人形角色或其他动物';
+const ANIMAL_BACK_VIEW = '严格正背面全身，相机位于动物正后方，动物背对镜头，完整显示头部背面、背部与身体轮廓；不要出现眼睛、面部或胸口，禁止回眸、侧脸、3/4侧身与侧逆视角';
+const ANIMAL_BACK_HIDDEN_IDENTITY_RE = /(眼|瞳|瞳孔|胡须|口鼻|鼻|嘴|面部|脸|表情|胸口)/;
+
+// 背面不可见的面部线索会与严格背视角冲突，只净化提示词，不改工程原文。
+function withoutAnimalBackFacialFeatures(value: string): string {
+  return value.split(/[\n。；;，,]/).map((clause) => clause.trim())
+    .filter((clause) => clause && !ANIMAL_BACK_HIDDEN_IDENTITY_RE.test(clause)).join('，');
+}
+
+// ==================== 角色形态判定 ====================
+// 白膜提示词曾把「真人模特 + 纯白素体衣 + A-Pose」写死，动物角色（如“猫”）的
+// 物种描述会被拼到人类素体上，生成穿白膜的人形猫娘外加一只猫。
+// 判定顺序：显式物种字段 > 动物标签 > 拟人/人形描述（按人形处理）> 外貌文本里的物种词。
+const ANIMAL_SPECIES_RE = /(动物|宠物|猫科|猫|犬科|犬|狗|狼|狐狸|狐|虎|狮|豹|熊|熊猫|鹿|马|驴|牛|羊|猪|兔|鼠|猴|猩猩|猿|大象|长颈鹿|斑马|河马|犀牛|袋鼠|考拉|鲸|海豚|鲨|鱼|蛇|蜥蜴|鳄鱼|龟|蛙|鸟|乌鸦|麻雀|鹦鹉|猫头鹰|鹰|隼|鹤|天鹅|鸭|鹅|鸡|孔雀|企鹅|昆虫|蝴蝶|蜘蛛|龙|麒麟|凤凰|独角兽|怪兽)/;
+const ANIMAL_TAG_RE = /(^|[,，、\s])(动物|宠物|兽类)(?=$|[,，、\s])/;
+const HUMANOID_SUBJECT_RE = /(人形|拟人|兽人|半兽人|人鱼|猫娘|猫女|犬娘|狐娘|狐女|兔女郎|妖精|精灵|机器人|仿生人|人偶|人类|凡人|男|女|老人|老头|老太|老汉|老妇|孩童|儿童|青年|中年|店员|工人|医生|护士|教师|老师|学生|警察|士兵|匠人|职员|村民|大叔|阿姨|爷爷|奶奶|叔叔|哥|姐|弟|妹)/;
+
+export type CharacterKind = 'human' | 'animal';
+
+export function detectCharacterKind(src: any): CharacterKind {
+  const explicit = String(src?.species || src?.character_species || '').trim().toLowerCase();
+  if (explicit) {
+    if (/(人|human|person|anthro)/.test(explicit)) return 'human';
+    if (/(动物|宠物|兽|animal|cat|dog|wolf|fox|bird|beast|creature|dragon)/.test(explicit)) return 'animal';
+  }
+  if (ANIMAL_TAG_RE.test(String(src?.tags || ''))) return 'animal';
+  const text = [src?.name, src?.base_appearance, src?.appearance, src?.description]
+    .map((v) => String(v || '').trim()).filter(Boolean).join('，');
+  if (!text) return 'human';
+  // 「猫娘/兽人/拟人」等属于人形角色，继续走人形素体，避免被画成四足动物。
+  if (HUMANOID_SUBJECT_RE.test(text)) return 'human';
+  return ANIMAL_SPECIES_RE.test(text) ? 'animal' : 'human';
+}
+
+function storedPromptFor(src: any, view: CharacterView): string {
+  return String(src?.[`${view}_prompt`] || '').trim();
+}
 
 export function buildBaseModelPrompts(src: any): { front: string; side: string; back: string } {
-  // 只取体貌字段（不含 outfit/description 等服装剧情描述），服饰/道具描述只剔除、不写入。
-  const body = cleanBaseAppearance(src.base_appearance || src.hairstyle || src.appearance);
-  // 「人台模型」会被模型字面理解成纯白雕塑：侧面曾整张画成无肤色的人台。
-  // 这里明确真人质感与自然肤色，白只约束衣服布料，不再描述人体为「白色」。
-  const neutral = '写实真人模特，自然肤色，保留真实面部五官、皮肤纹理与毛发质感，'
-    + '身穿简洁贴身的纯白素体衣（短袖连体款，衣料为白色哑光布），'
-    + '固定同一长相、体型与基础发型，A-Pose 中性站姿、双臂约45度自然下斜，中性表情，双手空置；'
-    + '人物为真人质感，不是白色雕塑、人台模型或陶瓷效果';
-  const identity = body ? `${body}，` : '';
+  // 白膜取角色的日常形象（含服装）：旧版「纯白素体衣」概念已废弃，服装属于白膜本身。
+  const body = cleanDailyAppearance(src.base_appearance || src.appearance || src.description);
+  const kind = detectCharacterKind({ ...src, base_appearance: body || src.base_appearance });
+  const backBody = kind === 'animal' ? withoutAnimalBackFacialFeatures(body) : body;
+  const identityFor = (view: CharacterView): string => {
+    const text = view === 'back' ? backBody : body;
+    return text ? `${text}，` : '';
+  };
+  const build = (view: CharacterView): string => {
+    // 动物白膜就是写实动物本身：不叠人类形象，否则会被画成人形猫娘。
+    if (kind === 'animal') {
+      const neutral = view === 'back'
+        ? '写实动物摄影，真实毛发与皮肤质感，保持该物种自然的解剖结构与体态，'
+          + '固定同一物种、品种、毛色花纹与体型，自然站姿或坐姿；'
+          + '动物保持自然形态，不拟人化、不直立行走、不添加人类服饰与配饰；'
+          + '主体是真实的动物，不是人偶、雕塑或人形角色'
+        : '写实动物摄影，真实毛发、皮肤与眼睛质感，保持该物种自然的解剖结构与体态，'
+          + '固定同一物种、品种、毛色花纹、体型、五官与瞳色，自然站姿或坐姿，表情中性，'
+          + '动物保持自然形态，不拟人化、不直立行走、不添加人类服饰与配饰；'
+          + '主体是真实的动物，不是人偶、雕塑或人形角色';
+      const pose = { front: '正面全身，面向镜头', side: '严格 90 度正侧面全身', back: ANIMAL_BACK_VIEW }[view];
+      return `${identityFor(view)}${neutral}，${pose}，${SINGLE_VIEW_ANIMAL}，纯白背景`;
+    }
+    // 白膜 = 角色日常服饰三视图：发型、服装与配饰完整保留，只要求中性姿态与纯白背景，
+    // 作为状态图图生图的基准形象；防雕塑表述保留，避免被画成纯白人台。
+    const neutral = '全身角色设定图，完整呈现角色的日常形象：发型、体型、服装与配饰严格按照上述描述，'
+      + '不更换、不增减任何衣物；自然站姿，自然表情，双手自然下垂，不持武器与剧情道具；'
+      + '人物比例真实、质感自然，不是白色雕塑、人台模型或陶瓷效果';
+    const pose = { front: '正面全身', side: '侧面全身', back: '背面全身' }[view];
+    return `${identityFor(view)}${neutral}，${pose}，${SINGLE_VIEW_HUMAN}，纯白背景`;
+  };
   return {
-    front: src.front_prompt || `${identity}${neutral}，正面全身，${SINGLE_VIEW}，纯白背景`,
-    side: src.side_prompt || `${identity}${neutral}，侧面全身，${SINGLE_VIEW}，纯白背景`,
-    back: src.back_prompt || `${identity}${neutral}，背面全身，${SINGLE_VIEW}，纯白背景`,
+    front: storedPromptFor(src, 'front') || build('front'),
+    side: storedPromptFor(src, 'side') || build('side'),
+    back: storedPromptFor(src, 'back') || build('back'),
   };
 }
 
@@ -103,38 +176,69 @@ export function buildBaseModelPrompts(src: any): { front: string; side: string; 
 export function buildStatePrompts(ch: any, state: any): { front: string; side: string; back: string } {
   // 身份锚定只取体貌：外貌字段可能混入服装描述，服装交给 outfit/状态参数表达，避免身份段重复带衣服。
   const identity = cleanBaseAppearance(state.appearance || state.base_appearance || ch.base_appearance || ch.appearance || '');
+  const animal = detectCharacterKind({
+    species: ch?.species,
+    name: ch?.name,
+    tags: ch?.tags,
+    base_appearance: identity || ch?.base_appearance || ch?.appearance,
+    appearance: identity,
+  }) === 'animal';
   const outfit = String(state.outfit || '').trim();
   const performance = String(state.personality || '').trim();
   const extras = [state.hairstyle, state.age_stage, state.body_elements, state.accessories, state.held_props]
     .map((v) => String(v || '').trim()).filter(Boolean).join('，');
-  // 快捷参数（表情/姿态/光线/时间/天气）与自由补充都直接进入提示词
+  // 用户自定义属性变量：工程文档里以 JSON 字符串存储，也兼容直接传数组。
+  const customAttributes = (() => {
+    const raw = state.custom_attributes;
+    const list = Array.isArray(raw) ? raw : (() => {
+      try { const parsed = JSON.parse(String(raw || '[]')); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
+    })();
+    return list.map((item: any) => {
+      const key = String(item?.key ?? '').trim();
+      const value = String(item?.value ?? '').trim();
+      return key ? (value ? `${key}：${value}` : key) : '';
+    }).filter(Boolean).join('，');
+  })();
+  // 快捷参数（表情/姿态/光线/时间/天气）、自定义属性与自由补充都直接进入提示词
   const quick = [
     state.expression ? `表情：${String(state.expression).trim()}` : '',
     state.pose ? `姿态：${String(state.pose).trim()}` : '',
     state.lighting ? `光线：${String(state.lighting).trim()}` : '',
     state.time_of_day ? `时间：${String(state.time_of_day).trim()}` : '',
     state.weather ? `天气：${String(state.weather).trim()}` : '',
+    customAttributes ? `属性：${customAttributes}` : '',
     state.prompt_extra ? `补充：${String(state.prompt_extra).trim()}` : '',
   ].filter(Boolean).join('，');
-  const parts = [
-    identity ? `角色长相与体型以白膜为基准：${identity}` : '角色长相与体型与白膜参考保持一致',
+  const buildCore = (body: string): string => [
+    animal
+      ? (body ? `角色外观以白膜为基准：${body}` : '角色外观与白膜参考保持一致')
+      : (body ? `角色长相与体型以白膜为基准：${body}` : '角色长相与体型与白膜参考保持一致'),
     performance ? `性格与表演方向：${performance}` : '',
-    outfit ? `身着：${outfit}` : '',
+    outfit ? (animal ? `服饰与配饰：${outfit}` : `身着：${outfit}`) : '',
     extras ? `状态特征：${extras}` : '',
     quick ? `状态参数：${quick}` : '',
+    animal ? '保持写实动物形态与自然体态，不拟人化、不直立行走' : '',
     state.description ? `情境：${state.description}` : '',
-  ].filter(Boolean);
-  const core = parts.join('，');
-  const pose: Record<'front' | 'side' | 'back', string> = {
-    front: `正面全身，${SINGLE_VIEW}`, side: `侧面全身，${SINGLE_VIEW}`, back: `背面全身，${SINGLE_VIEW}`,
-  };
+  ].filter(Boolean).join('，');
+  const core = buildCore(identity);
+  const backCore = animal ? buildCore(withoutAnimalBackFacialFeatures(identity)) : core;
+  const pose: Record<'front' | 'side' | 'back', string> = animal
+    ? {
+        front: `正面全身，${SINGLE_VIEW_ANIMAL}`, side: `侧面全身，${SINGLE_VIEW_ANIMAL}`, back: `${ANIMAL_BACK_VIEW}，${SINGLE_VIEW_ANIMAL}`,
+      }
+    : {
+        front: `正面全身，${SINGLE_VIEW_HUMAN}`, side: `侧面全身，${SINGLE_VIEW_HUMAN}`, back: `背面全身，${SINGLE_VIEW_HUMAN}`,
+      };
   // 状态参数里出现光线/时间/天气/补充氛围时，白底会把氛围抹掉；改为呼应该状态的简洁背景。
-  const hasSceneParams = !!(state.lighting || state.time_of_day || state.weather || state.prompt_extra);
-  const background = hasSceneParams ? '背景简洁并呼应上述状态氛围，突出人物' : '白色背景';
+  const hasSceneParams = !!(state.lighting || state.time_of_day || state.weather || state.prompt_extra)
+    || /(天气|光线|灯光|时间|氛围|场景|环境|背景)/.test(customAttributes);
+  const background = hasSceneParams
+    ? (animal ? '背景简洁并呼应上述状态氛围，突出动物主体' : '背景简洁并呼应上述状态氛围，突出人物')
+    : '白色背景';
   return {
-    front: state.front_prompt || `${core}，${pose.front}，${background}`,
-    side: state.side_prompt || `${core}，${pose.side}，${background}`,
-    back: state.back_prompt || `${core}，${pose.back}，${background}`,
+    front: storedPromptFor(state, 'front') || `${core}，${pose.front}，${background}`,
+    side: storedPromptFor(state, 'side') || `${core}，${pose.side}，${background}`,
+    back: storedPromptFor(state, 'back') || `${backCore}，${pose.back}，${background}`,
   };
 }
 
@@ -181,7 +285,7 @@ async function handleStateUpdate(charId: number, stateId: number, body: any): Pr
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characterStates');
   const state = findById(doc.items, stateId);
-  if (!state || !assertProject(state, path)) return jsonResponse({ message: '状态不存在' }, 404);
+  if (!state) return jsonResponse({ message: '状态不存在' }, 404);
   const incoming = normalizeKeys(body);
   delete incoming.id;
   Object.assign(state, incoming, { updated_at: new Date().toISOString() });
@@ -189,17 +293,23 @@ async function handleStateUpdate(charId: number, stateId: number, body: any): Pr
   return jsonResponse({ state });
 }
 
-async function handleStateDelete(charId: number, stateId: number): Promise<Response> {
-  const path = activePath();
+async function handleStateDelete(charId: number, stateId: number, body: any): Promise<Response> {
+  const path = await resolvePath(body?.project_id ?? body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characterStates');
+  const exists = doc.items.some((s) => Number(s.id) === stateId && Number(s.character_id) === charId);
   doc.items = doc.items.filter((s) => !(Number(s.id) === stateId && Number(s.character_id) === charId));
   saveRestDoc(path, 'characterStates', doc);
+  if (exists) {
+    const refs = await loadRestDoc(path, 'referenceImages');
+    refs.items = refs.items.filter((item: any) => !(item?.asset_type === 'character_state' && Number(item?.asset_id) === stateId));
+    saveRestDoc(path, 'referenceImages', refs);
+  }
   return jsonResponse({ message: 'deleted' });
 }
 
-async function handleStateActivate(charId: number, stateId: number): Promise<Response> {
-  const path = activePath();
+async function handleStateActivate(charId: number, stateId: number, body: any): Promise<Response> {
+  const path = await resolvePath(body?.project_id ?? body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characterStates');
   let activated: any = null;
@@ -227,7 +337,7 @@ async function handleStateDuplicate(charId: number, stateId: number, body: any):
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characterStates');
   const src = findById(doc.items, stateId);
-  if (!src || !assertProject(src, path)) return jsonResponse({ message: '状态不存在' }, 404);
+  if (!src) return jsonResponse({ message: '状态不存在' }, 404);
   const now = new Date().toISOString();
   const clone = {
     ...src,
@@ -239,15 +349,27 @@ async function handleStateDuplicate(charId: number, stateId: number, body: any):
   };
   doc.items.push(clone);
   saveRestDoc(path, 'characterStates', doc);
+  const refs = await loadRestDoc(path, 'referenceImages');
+  const sourceRefs = refs.items.filter((ref: any) => ref?.asset_type === 'character_state' && Number(ref?.asset_id) === stateId);
+  for (const ref of sourceRefs) {
+    refs.items.push({
+      ...ref,
+      id: refs.nextId++,
+      asset_id: clone.id,
+      created_at: now,
+      updated_at: now,
+    });
+  }
+  saveRestDoc(path, 'referenceImages', refs);
   return jsonResponse({ state: clone });
 }
 
-async function handleStateBaseModelImageDelete(charId: number, stateId: number): Promise<Response> {
-  const path = activePath();
+async function handleStateBaseModelImageDelete(charId: number, stateId: number, body: any): Promise<Response> {
+  const path = await resolvePath(body?.project_id ?? body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characterStates');
   const state = findById(doc.items, stateId);
-  if (!state || !assertProject(state, path)) return jsonResponse({ message: '状态不存在' }, 404);
+  if (!state) return jsonResponse({ message: '状态不存在' }, 404);
   for (const f of ['image_url', 'front_view_url', 'side_view_url', 'back_view_url']) state[f] = null;
   // 图片清空后不能保留「已生成/生成失败」，否则界面状态与实际媒体矛盾，也看不出需要重新生成。
   state.generation_status = 'idle';
@@ -257,31 +379,52 @@ async function handleStateBaseModelImageDelete(charId: number, stateId: number):
   return jsonResponse({ state });
 }
 
+async function loadCharacterReferenceUrls(path: string, characterId: number): Promise<string[]> {
+  const doc = await loadRestDoc(path, 'referenceImages');
+  const items = Array.isArray(doc.items) ? doc.items : [];
+  return items
+    .filter((item: any) => item?.asset_type === 'character' && Number(item?.asset_id) === characterId)
+    .map((item: any) => String(item?.image_url || '').trim())
+    .filter(Boolean);
+}
+
+async function loadStateReferenceUrls(path: string, stateId: number): Promise<string[]> {
+  const doc = await loadRestDoc(path, 'referenceImages');
+  const items = Array.isArray(doc.items) ? doc.items : [];
+  return items
+    .filter((item: any) => item?.asset_type === 'character_state' && Number(item?.asset_id) === stateId)
+    .map((item: any) => String(item?.image_url || '').trim())
+    .filter(Boolean);
+}
+
 // 状态三视图生成（作用于 characterStates）
 async function handleStateGenerateViews(charId: number, stateId: number, body: any): Promise<Response> {
   const path = await resolvePath(body?.project_id ?? body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characterStates');
   const state = findById(doc.items, stateId);
-  if (!state || !assertProject(state, path)) return jsonResponse({ message: '状态不存在' }, 404);
+  if (!state) return jsonResponse({ message: '状态不存在' }, 404);
   const cdoc = await loadRestDoc(path, 'characters');
   const ch = findById(cdoc.items, charId) || {};
-  if (!assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
   const projectId = Number(ch.project_id) || 0;
   const isBase = !!state.is_base_model;
   const prompts = isBase
     ? buildBaseModelPrompts({ ...ch, ...state, base_appearance: state.appearance || state.base_appearance || ch.base_appearance })
     : buildStatePrompts(ch, state);
-  // 状态图以白膜三视图作参考图保持同一角色一致；白膜自身不用参考。
-  // 未显式配置时默认开启（白膜三视图齐备即作为身份参考），显式 false 才关闭。
+  // 白膜优先使用状态参考图并回退角色参考图；派生状态参考图优先，再补白膜对应视角作为身份锚点。
   const baseState = isBase ? null : doc.items.find((s) => Number(s.character_id) === charId && s.is_base_model);
   const baseReady = !!(baseState?.front_view_url && baseState?.side_view_url && baseState?.back_view_url);
-  const refSetting = state.use_reference_images ?? ch.use_reference_images;
-  const useRef = !isBase && (refSetting === undefined ? baseReady : Boolean(refSetting));
+  const stateRefs = await loadStateReferenceUrls(path, stateId);
+  const characterRefs = isBase && !stateRefs.length ? await loadCharacterReferenceUrls(path, charId) : [];
+  const baseRefs = stateRefs.length ? stateRefs : characterRefs;
   const refFor = (view: 'front' | 'side' | 'back'): string[] | undefined => {
-    if (!useRef || !baseState) return undefined;
-    const url = baseState[`${view}_view_url`];
-    return url ? [String(url)] : undefined;
+    if (isBase) return baseRefs.length ? [...baseRefs] : undefined;
+    const refs = [...stateRefs];
+    if (baseReady && baseState) {
+      const url = String(baseState[`${view}_view_url`] || '').trim();
+      if (url && !refs.includes(url)) refs.push(url);
+    }
+    return refs.length ? refs : undefined;
   };
   const views = resolveTargetViews(body?.regenerateOnly);
   // 上一轮任务仍在跑时直接拦住：重复提交会双倍付费，两个任务还会互相覆盖同一记录的回写。
@@ -307,7 +450,6 @@ async function handleStateGenerateViews(charId: number, stateId: number, body: a
         projectId,
         nameHint: `char${charId}_state${stateId}_${view}`,
         refImageUrls: refs,
-        skipArtStyle: isBase,
       });
       // 只重做请求的视图，其余视图沿用已有图（失败重试不把已生成的三视图一并冲掉）。
       const fresh = await loadRestDoc(path, 'characterStates');
@@ -328,7 +470,17 @@ async function handleStateGenerateViews(charId: number, stateId: number, body: a
           if (anchor && !refs.includes(anchor)) {
             refs.push(anchor);
             const angle = view === 'side' ? '严格 90 度正侧面（不要 3/4 侧身）' : '严格正背面（不要回眸或侧逆视角）';
-            prompt = `${prompt}；图片${refs.length}为当前状态正面图（人物、服装、发型、道具与氛围的一致性基准），其余参考图仅用于体型与视角；要求同一人物、同一套服装与配饰（含鞋子与脚部，不得赤脚、不得增减或更换任何衣物）、同一道具与光线，仅视角不同；视角要求：${angle}`;
+            const isAnimal = detectCharacterKind({
+              species: ch?.species,
+              name: ch?.name,
+              tags: ch?.tags,
+              base_appearance: state.appearance || state.base_appearance || ch.base_appearance || ch.appearance,
+            }) === 'animal';
+            const supportingRefs = stateRefs.length ? '其余参考图用于确认白膜体型、视角与已上传的状态设定' : '其余参考图仅用于体型与视角';
+            // 动物没有人物服装与鞋子的概念：一致性锚点改锁毛色花纹与自然体态，避免“不得赤脚”这类人形要求。
+            prompt = isAnimal
+              ? `${prompt}；图片${refs.length}为当前状态正面图（动物外观、毛色花纹、配饰、道具与氛围的一致性基准），${supportingRefs}；要求同一只动物、同一毛色花纹与配饰、同一道具与光线，仅视角不同，不得出现人物或人形化；视角要求：${angle}`
+              : `${prompt}；图片${refs.length}为当前状态正面图（人物、服装、发型、道具与氛围的一致性基准），${supportingRefs}；要求同一人物、同一套服装与配饰（含鞋子与脚部，不得赤脚、不得增减或更换任何衣物）、同一道具与光线，仅视角不同；视角要求：${angle}`;
           }
         }
         urls[view] = await gen(view, prompt, refs.length ? refs : undefined);
@@ -358,9 +510,10 @@ async function handleGenerateViews(charId: number, body: any): Promise<Response>
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   const projectId = Number(ch.project_id) || 0;
   const prompts = buildBaseModelPrompts(ch);
+  const referenceUrls = await loadCharacterReferenceUrls(path, charId);
   if (ch.generation_status === 'generating' && isAssetJobRunning(ch.generation_job_id)) {
     return jsonResponse({ message: '该角色的三视图仍在生成中，请等当前任务结束（可在站内信查看进度）', code: 'GENERATION_IN_PROGRESS' }, 409);
   }
@@ -376,10 +529,11 @@ async function handleGenerateViews(charId: number, body: any): Promise<Response>
     inputParams: { characterId: charId, imageModel: body?.imageModel, characterName: ch.name },
     onFail: (err) => markGenerationFailed(path, 'characters', charId, jobId, err?.message || '生成失败'),
     run: async () => {
-      // 白膜/基础三视图保持中性网格，不叠加工程美术风格
-      const front = await genImageToUrl({ imageModel: body?.imageModel, prompt: prompts.front, projectId, nameHint: `char${charId}_front`, skipArtStyle: true });
-      const side = await genImageToUrl({ imageModel: body?.imageModel, prompt: prompts.side, projectId, nameHint: `char${charId}_side`, skipArtStyle: true });
-      const back = await genImageToUrl({ imageModel: body?.imageModel, prompt: prompts.back, projectId, nameHint: `char${charId}_back`, skipArtStyle: true });
+      // 三视图按工程统一画风生成（画风由工程设置注入，素材描述本身不带画风词）
+      const refImageUrls = referenceUrls.length ? referenceUrls : undefined;
+      const front = await genImageToUrl({ imageModel: body?.imageModel, prompt: prompts.front, projectId, nameHint: `char${charId}_front`, refImageUrls });
+      const side = await genImageToUrl({ imageModel: body?.imageModel, prompt: prompts.side, projectId, nameHint: `char${charId}_side`, refImageUrls });
+      const back = await genImageToUrl({ imageModel: body?.imageModel, prompt: prompts.back, projectId, nameHint: `char${charId}_back`, refImageUrls });
       const d2 = await loadRestDoc(path, 'characters');
       const c = findById(d2.items, charId);
       if (c) {
@@ -399,7 +553,7 @@ async function handleGenerateConcept(charId: number, body: any): Promise<Respons
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   const projectId = Number(ch.project_id) || 0;
   const prompt = String(ch.generation_prompt || ch.concept_prompt || ch.base_appearance || ch.description || ch.name || '角色概念分解图');
   ch.concept_status = 'generating';
@@ -429,16 +583,23 @@ async function handleGenerateImagePrompt(charId: number, body: any): Promise<Res
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   const model = await pickTextModel(body?.textModel);
   if (!model) return jsonResponse({ message: '请先配置可用的文本模型' }, 400);
-  const sys =
-    '你是专业的 AI 绘画提示词工程师。为“角色白膜素体（默认参考态）”产出正面/侧面/背面三视图提示词。' +
-    '白膜只锁定长相、体型、基础发型，统一穿着简洁贴身的纯白素体衣（短袖连体款），A-Pose 中性站姿、双臂约45度自然下斜、中性表情、纯白背景；' +
-    '只保留身体本身（如发色、瞳色、体型、肤色等体貌），不得引入服饰、道具与剧情细节；' +
-    '提示词必须正向描述着装，严禁出现“裸体/无服装/不着装/无配饰”等敏感表述。' +
-    '严格只输出 JSON：{"style":"画风","front":"正面提示词","side":"侧面提示词","back":"背面提示词"}，全部中文。';
-  const user = `角色名称：${ch.name || ''}\n基础体貌（不含服装）：${ch.base_appearance || ch.appearance || ''}\n用户补充：${body?.userNote || ''}`;
+  const animal = detectCharacterKind(ch) === 'animal';
+  const sys = animal
+    ? '你是专业的 AI 绘画提示词工程师。为“角色白膜素体（默认参考态）”产出正面/侧面/背面提示词。' +
+      '角色为动物：只锁定物种/品种、毛色花纹、体型、五官与瞳色，保持写实动物形态，自然站姿（四足动物四足着地）、中性表情、纯白背景；' +
+      '不得拟人化、不得直立行走、不得添加人类服饰，画面中不出现人物；' +
+      '只保留动物本身（毛色、瞳色、体型、五官等），不得引入服饰、道具与剧情细节。' +
+      '严格只输出 JSON：{"style":"画风","front":"正面提示词","side":"侧面提示词","back":"背面提示词"}，全部中文。'
+    : '你是专业的 AI 绘画提示词工程师。为“角色白膜（日常形象参考态）”产出正面/侧面/背面三视图提示词。' +
+      '白膜是角色的日常服饰三视图：锁定长相、体型、发型与日常服装配饰（剧本中的常见形象），自然站姿、自然表情、纯白背景；' +
+      '必须保留日常服饰的完整描述（衣、裤/裙、鞋、帽、围巾等），不得剔除服装；只剔除武器与手持剧情道具；' +
+      '发型、服装与配饰在三张视图中必须完全一致，画面中不出现场景、道具与文字；' +
+      '不得写画风、渲染风格、材质或引擎类描述（画风由工程设置统一注入）。' +
+      '严格只输出 JSON：{"style":"画风","front":"正面提示词","side":"侧面提示词","back":"背面提示词"}，全部中文。';
+  const user = `角色名称：${ch.name || ''}\n角色日常形象（含服装）：${ch.base_appearance || ch.appearance || ''}\n用户补充：${body?.userNote || ''}`;
   const parsed = await chatJson(model, sys, user);
   const promptFront = body?.basePromptFront || parsed?.front || '';
   const promptSide = body?.basePromptSide || parsed?.side || '';
@@ -459,7 +620,7 @@ async function handleUploadImage(charId: number, body: any): Promise<Response> {
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   const dataUrl = body?.image || body?.image_url || '';
   let imageUrl = String(dataUrl);
   if (/^(data:|https?:)/i.test(imageUrl)) {
@@ -487,7 +648,7 @@ async function handleDeleteView(charId: number, viewType: string): Promise<Respo
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   const field = `${viewType}_view_url`;
   if (['front', 'side', 'back'].includes(viewType)) ch[field] = null;
   ch.image_url = ch.front_view_url || ch.side_view_url || ch.back_view_url || null;
@@ -520,7 +681,7 @@ async function handleUseReferenceImages(charId: number, body: any): Promise<Resp
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   ch.use_reference_images = !!(body?.use_reference_images ?? body?.useReferenceImages);
   saveRestDoc(path, 'characters', doc);
   return jsonResponse({ message: 'updated', useReferenceImages: ch.use_reference_images });
@@ -580,7 +741,7 @@ async function handleLoadoutPut(charId: number, body: any): Promise<Response> {
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'characters');
   const ch = findById(doc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   const loadout = {
     costumeStateId: body?.costumeStateId ?? body?.costume_state_id ?? null,
     expressionStateId: body?.expressionStateId ?? body?.expression_state_id ?? null,
@@ -608,7 +769,7 @@ async function handleCostumeEquip(charId: number, costumeId: number): Promise<Re
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const cdoc = await loadRestDoc(path, 'characters');
   const ch = findById(cdoc.items, charId);
-  if (!ch || !assertProject(ch, path)) return jsonResponse({ message: '角色不存在' }, 404);
+  if (!ch) return jsonResponse({ message: '角色不存在' }, 404);
   ch.equipped_costume_id = costumeId;
   saveRestDoc(path, 'characters', cdoc);
   const codoc = await loadRestDoc(path, 'costumes');
@@ -641,6 +802,47 @@ async function handleTagGroupsGet(): Promise<Response> {
   if (!path) return jsonResponse({ tagGroups: [] });
   const doc = await loadRestDoc(path, 'tagGroups');
   return jsonResponse({ tagGroups: doc.items });
+}
+
+/**
+ * 删除角色：级联清理其状态、服装与参考图（分镜绑定由调用方删除前解除）。
+ * 与资源面板确认文案一致；外部智能体 delete_character 也走这条路由。
+ */
+async function handleCharacterDelete(charId: number, body: any): Promise<Response> {
+  const path = await resolvePath(body?.project_id ?? body?.projectId);
+  if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
+  const chDoc = await loadRestDoc(path, 'characters');
+  const character = findById(chDoc.items, charId);
+  if (!character) return jsonResponse({ message: '角色不存在' }, 404);
+
+  const stateDoc = await loadRestDoc(path, 'characterStates');
+  const stateIds = stateDoc.items.filter((s) => Number(s.character_id) === charId).map((s) => Number(s.id));
+  if (stateIds.length) {
+    stateDoc.items = stateDoc.items.filter((s) => Number(s.character_id) !== charId);
+    saveRestDoc(path, 'characterStates', stateDoc);
+  }
+
+  const costumeDoc = await loadRestDoc(path, 'costumes');
+  const costumeIds = costumeDoc.items.filter((c) => Number(c.character_id) === charId).map((c) => Number(c.id));
+  if (costumeIds.length) {
+    costumeDoc.items = costumeDoc.items.filter((c) => Number(c.character_id) !== charId);
+    saveRestDoc(path, 'costumes', costumeDoc);
+  }
+
+  const stateIdSet = new Set(stateIds);
+  const refDoc = await loadRestDoc(path, 'referenceImages');
+  const beforeRefs = refDoc.items.length;
+  refDoc.items = refDoc.items.filter((item: any) => !(
+    (item?.asset_type === 'character' && Number(item?.asset_id) === charId)
+    || (item?.asset_type === 'character_state' && stateIdSet.has(Number(item?.asset_id)))
+  ));
+  if (refDoc.items.length !== beforeRefs) saveRestDoc(path, 'referenceImages', refDoc);
+
+  // 分镜绑定由调用方移除（资源面板/AI 桥接在删除前 PATCH storyboards），
+  // 这里只保证角色域内的衍生数据不残留。
+  chDoc.items = chDoc.items.filter((c) => Number(c.id) !== charId);
+  saveRestDoc(path, 'characters', chDoc);
+  return jsonResponse({ message: 'deleted', statesRemoved: stateIds.length, costumesRemoved: costumeIds.length });
 }
 
 async function handleTagGroupCreate(body: any): Promise<Response> {
@@ -704,11 +906,11 @@ export async function routeCharacters(url: URL, method: string, body: any): Prom
   }
   // 状态：base-model-image 清除
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/states\/(\d+)\/base-model-image$/)) && m === 'DELETE') {
-    return handleStateBaseModelImageDelete(Number(mt[1]), Number(mt[2]));
+    return handleStateBaseModelImageDelete(Number(mt[1]), Number(mt[2]), body || {});
   }
   // 状态：activate
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/states\/(\d+)\/activate$/)) && m === 'PUT') {
-    return handleStateActivate(Number(mt[1]), Number(mt[2]));
+    return handleStateActivate(Number(mt[1]), Number(mt[2]), body || {});
   }
   // 状态：duplicate
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/states\/(\d+)\/duplicate$/)) && m === 'POST') {
@@ -730,7 +932,7 @@ export async function routeCharacters(url: URL, method: string, body: any): Prom
   // 状态：更新 / 删除
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/states\/(\d+)$/))) {
     if (m === 'PUT' || m === 'PATCH') return handleStateUpdate(Number(mt[1]), Number(mt[2]), body || {});
-    if (m === 'DELETE') return handleStateDelete(Number(mt[1]), Number(mt[2]));
+    if (m === 'DELETE') return handleStateDelete(Number(mt[1]), Number(mt[2]), body || {});
   }
   // 激活状态
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/active-state$/)) && m === 'GET') {
@@ -776,6 +978,10 @@ export async function routeCharacters(url: URL, method: string, body: any): Prom
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/views\/(front|side|back)$/)) && m === 'DELETE') return handleDeleteView(Number(mt[1]), mt[2]);
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/generation-status$/)) && m === 'GET') return handleGenerationStatus(Number(mt[1]));
   if ((mt = p.match(/^\/api\/characters\/(\d+)\/use-reference-images$/)) && m === 'PUT') return handleUseReferenceImages(Number(mt[1]), body || {});
+
+  // 单条角色 DELETE：级联清理状态/服装/参考图，并解除分镜里的角色绑定。
+  // 确认文案承诺了「同步移除白膜、服装、状态等衍生资源」，只删角色本体就会留下孤儿数据。
+  if ((mt = p.match(/^\/api\/characters\/(\d+)$/)) && m === 'DELETE') return handleCharacterDelete(Number(mt[1]), body || {});
 
   return null;
 }

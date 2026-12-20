@@ -33,7 +33,6 @@ const ImageCanvas = forwardRef<ImageCanvasHandle, ImageCanvasProps>(({
   onModeChange,
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [zoom, setZoom] = useState(1); // 1 = image fills canvas

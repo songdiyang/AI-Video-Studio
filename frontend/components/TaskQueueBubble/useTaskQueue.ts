@@ -14,7 +14,6 @@ const POLLING_MINIMIZED = 15000; // When panel is collapsed
 const REFRESH_ON_COMPLETE_TYPES = [
   'frame_generation',            // 分镜首尾帧生成
   'single_frame_generation',     // 分镜单帧生成
-  'batch_frame_generation',      // 批量分镜帧生成（兼容旧任务）
   'scene_video',                 // 分镜视频生成
   'scene_image_generation',      // 场景图片生成
   'scene_elements_extraction',   // 场景元素抽取

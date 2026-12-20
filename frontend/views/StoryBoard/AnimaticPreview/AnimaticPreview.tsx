@@ -53,11 +53,8 @@ const AnimaticPreview: React.FC<AnimaticPreviewProps> = ({
     currentIndex,
     isPlaying,
     playbackSpeed,
-    currentTime,
     totalDuration,
     globalTime,
-    play,
-    pause,
     togglePlay,
     goToNext,
     goToPrev,
@@ -892,7 +889,6 @@ const AnimaticPreview: React.FC<AnimaticPreviewProps> = ({
                     {currentStoryboard.linkedCharacters.map((char, i) => {
                       const hasBase = char.has_base_model;
                       const stateLabel = char.active_state_name;
-                      const stateOutfit = char.active_state_outfit;
                       const chipImage = char.active_state_image_url || char.base_front_view_url || char.image_url;
                       return (
                         <Chip

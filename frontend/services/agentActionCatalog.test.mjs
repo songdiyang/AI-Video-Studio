@@ -68,3 +68,30 @@ test('清单外动作给保守兜底，不放行', () => {
   assert.match(copy.message, /未知操作/);
   assert.match(copy.message, /无法撤销/);
 });
+
+test('目录里的每个动作都确有处理器，提示词清单与目录同步', () => {
+  const panel = readFileSync(new URL('../components/AIAssistantPanel/index.tsx', import.meta.url), 'utf8');
+  const bridge = readFileSync(new URL('../views/StoryBoard/plugins/ai-assistant/useAIAssistantBridge.ts', import.meta.url), 'utf8');
+  const orchestrator = readFileSync(new URL('./agentOrchestrator.ts', import.meta.url), 'utf8');
+  const payloadSource = readFileSync(new URL('./localAiChatPayload.ts', import.meta.url), 'utf8');
+
+  const handled = new Set();
+  for (const source of [panel, bridge, orchestrator]) {
+    for (const m of source.matchAll(/action === '([a-z_]+)'/g)) handled.add(m[1]);
+    for (const m of source.matchAll(/case '([a-z_]+)':/g)) handled.add(m[1]);
+    // orchestrator 用 a.action 特判 ask / inspect_quality / view_image
+    for (const m of source.matchAll(/a\.action === '([a-z_]+)'/g)) handled.add(m[1]);
+  }
+  const declared = new Set([...AGENT_AUTO_ACTIONS, ...MANUAL_ONLY_ACTIONS, ...IRREVERSIBLE_ACTIONS, 'ask']);
+  const missing = [...declared].filter((action) => !handled.has(action));
+  assert.deepEqual(missing, [], `以下动作没有处理器，点击/自动执行会静默失败：${missing.join('、')}`);
+
+  // 提示词是模型唯一可见的工具清单：除了面板内部按钮（dismiss/剧本优化）外，目录动作必须全部写入。
+  const promptActions = new Set([...payloadSource.matchAll(/\\n- ([a-z_]+)：/g)].map((m) => m[1]));
+  const expected = new Set([...AGENT_AUTO_ACTIONS, ...IRREVERSIBLE_ACTIONS, 'ask', 'optimize_prompt', 'upload_material']);
+  assert.deepEqual(
+    [...promptActions].sort(),
+    [...expected].sort(),
+    '提示词 action 清单与 agentActionCatalog 不一致：新增/删除动作时必须同步',
+  );
+});

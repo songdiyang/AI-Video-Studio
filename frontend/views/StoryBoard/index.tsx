@@ -13,18 +13,13 @@
  * - 中间内容：固定为 PreviewEditor（核心编辑区）
  */
 
-import React, { useState, useMemo, Component, ReactNode, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useMemo, Component, ReactNode, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Wand2 } from 'lucide-react';
 import { useStoryboardCore, StoryboardProvider } from './core';
 import type { StoryboardSkeletonProps, StoryboardPlugin } from './core/types';
-import { PanelGroup } from '../../components/PanelGroup';
-import ResizablePanel, { ResizablePanelRef } from '../../components/ResizablePanel';
-import { useToast } from '../../contexts/ToastContext';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 import { useStoryboardBridgeSafe } from '../../contexts/StoryboardBridgeContext';
-import { Project } from '../../services/projects';
-import EpisodeSelector from './EpisodeSelector';
 
 // ===== 默认插件 =====
 import SceneListPlugin from './plugins/scene-list';
@@ -93,7 +88,6 @@ const StoryboardSkeleton: React.FC<StoryboardSkeletonProps> = ({
   imageModel,
   videoModel,
   onEpisodeChange,
-  onCreateNextEpisode,
   projectSettings,
   plugins = [],
   leftPanelTabs = DEFAULT_LEFT_TABS,
@@ -119,13 +113,10 @@ const StoryboardSkeleton: React.FC<StoryboardSkeletonProps> = ({
     handleEpisodeSelect,
     handleStandaloneEpisodeChange,
     handleCreateNextEpisode,
-    handleImportScenes,
     emit,
     on,
     setState,
-    leftPanelOpen,
     openLeftPanel,
-    closeLeftPanel,
     tasks,
     isRunning,
     autoStoryboard,
@@ -176,12 +167,9 @@ const StoryboardSkeleton: React.FC<StoryboardSkeletonProps> = ({
     };
   }, [switchLeftPanelTab]);
 
-  // refs
-  const resourcePanelRef = React.useRef<ResizablePanelRef>(null);
-
   // 注册外部插件
   React.useEffect(() => {
-    plugins.forEach(plugin => {
+    plugins.forEach(() => {
       // 插件注册逻辑（通过 Context）
     });
   }, [plugins]);

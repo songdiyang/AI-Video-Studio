@@ -56,10 +56,8 @@ interface InternalPanelProps extends ResizablePanelProps {
 
 const ResizablePanel = forwardRef<ResizablePanelRef, ResizablePanelProps>((props, ref) => {
   const {
-    defaultSize = 100,
     minSize = 0,
     maxSize = 100,
-    collapsible = false,
     collapsedSize = 32,
     onCollapse,
     title,
@@ -141,31 +139,6 @@ const ResizablePanel = forwardRef<ResizablePanelRef, ResizablePanelProps>((props
       style.maxHeight = !isHorizontal ? `${maxSize}%` : undefined;
     }
   }
-
-  // 折叠箭头图标
-  const CollapseIcon = () => {
-    const iconRotation = isHorizontal
-      ? (isCollapsed ? 0 : 180)
-      : (isCollapsed ? 90 : -90);
-    
-    return (
-      <motion.svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        animate={{ rotate: iconRotation }}
-        transition={{ duration: 0.2 }}
-        className="text-(--text-muted)"
-      >
-        <polyline points="15 18 9 12 15 6" />
-      </motion.svg>
-    );
-  };
 
   return (
     <motion.div

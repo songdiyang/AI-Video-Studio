@@ -26,7 +26,6 @@ import {
   setTempArtStyle,
   clearTempArtStyle,
   loadEffectiveWriter,
-  lockWriter,
   setTempWriter,
   clearTempWriter,
   type ProjectGenerationSettings,
@@ -126,22 +125,36 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       return;
     }
     try {
-      const list = await listStudios(projectId);
+      const [list, envPayload] = await Promise.all([
+        listStudios(projectId),
+        fetch(`/api/environments?projectId=${projectId}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+      const envById = new Map<number, any>();
+      for (const e of (envPayload?.environments || [])) envById.set(Number(e?.id), e);
       setStudios(list.map((s: any) => {
-        const env = s.environment;
-        const buildings = Array.isArray(s.buildings) ? s.buildings : [];
+        const links = Array.isArray(s.environment_ids) ? s.environment_ids : [];
+        const envImages = links
+          .map((l: any) => envById.get(Number(l?.environment_id)))
+          .filter(Boolean)
+          .map((e: any) => ({ id: Number(e.id), name: String(e.name || '环境'), image_url: e.image_url || undefined }));
+        const primaryEnv = envImages[0] || envById.get(Number(s.environment_id));
         return {
           id: s.id,
           name: s.name,
           description: s.description ?? undefined,
           cover_image_url: s.cover_image_url ?? undefined,
-          environment_name: typeof env === 'string' ? env : env?.name ?? undefined,
-          building_names: buildings
+          environment_name: primaryEnv?.name ?? undefined,
+          building_names: (Array.isArray(s.buildings) ? s.buildings : [])
             .map((b: any) => (typeof b === 'string' ? b : b?.name))
             .filter((n: any): n is string => !!n),
           scene_count: s.scene_count,
           element_count: s.element_count,
           nine_grid_image_url: s.nine_grid_image_url ?? undefined,
+          nine_grid_tiles: Array.isArray(s.nine_grid_tiles) ? s.nine_grid_tiles : undefined,
+          scene_image_url: s.scene_image_url ?? undefined,
+          environment_images: envImages,
         };
       }));
     } catch {
@@ -193,7 +206,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     // 分镜：生成与质检
     if (action === 'generate_frame') {
       const sceneId = sceneIdFrom(actionParams);
-      if (!sceneId) { showToast('请先选择分镜', 'warning'); return; }
+      if (!sceneId) { showToast('请先选择分镜', 'warning'); return actionFail('缺少 sceneId，未生成任何图片'); }
       const target = scenes.find((s) => s.id === sceneId);
       const prompt = actionParams?.prompt || target?.description || selectedSceneData?.description || '';
       // 返回 Promise：把 { success, jobId, error } 回传给对话栏，用于挂后台任务进度卡片
@@ -211,7 +224,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       });
     } else if (action === 'generate_video') {
       const sceneId = sceneIdFrom(actionParams);
-      if (!sceneId) { showToast('请先选择分镜', 'warning'); return; }
+      if (!sceneId) { showToast('请先选择分镜', 'warning'); return actionFail('缺少 sceneId，未生成任何视频'); }
       return ensureArtStyleLocked().then((blocked) => {
         if (blocked) return blocked;
         return generationActions.generateVideo(sceneId)
@@ -229,7 +242,29 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       // 前置条件：必须已有绑定剧本。否则不得谎称「已启动」——抛错让 agent 循环感知失败，
       // 由模型改用 ask 先询问用户故事需求、再 generate_script、最后 auto_storyboard。
       if (!state.currentScriptId) {
-        throw new Error('当前没有绑定剧本，无法拆分分镜。请先用 ask 询问用户想要一个什么样的故事，收到回答后用 generate_script 生成剧本，再执行 auto_storyboard。');
+        // 工程里已有剧本但未绑定（同一集可能存在多个）：列出候选让用户选择，不得自行挑一本
+        return (async () => {
+          let candidates: any[] = Array.isArray(state.scripts) ? state.scripts : [];
+          try {
+            const res = await fetch(`/api/scripts/project/${state.currentProjectId}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data.scripts)) candidates = data.scripts;
+            }
+          } catch {
+            // 读盘失败时退回客户端缓存
+          }
+          if (candidates.length > 0) {
+            const list = candidates
+              .map((sc: any) => `第${sc.episode_number || 1}集《${sc.title || '未命名'}》(ID:${sc.id})`)
+              .join('；');
+            throw new Error(
+              `当前没有绑定用于拆分的剧本。工程里现有剧本：${list}。` +
+              '请用 ask 列出候选让用户选择要拆分哪一个，收到回答后先 bind_script（带 scriptId）绑定，再执行 auto_storyboard。',
+            );
+          }
+          throw new Error('当前没有绑定剧本，无法拆分分镜。请先用 ask 询问用户想要一个什么样的故事，收到回答后用 generate_script 生成剧本，再执行 auto_storyboard。');
+        })();
       }
       // 使用 startGeneration 直接启动，避免 handleAutoGenerateClick 弹窗。
       // 返回 Promise：本地离线端会同步完成拆分并落库后再 resolve，
@@ -378,7 +413,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         });
     } else if (action === 'update_scene_dialogues') {
       const sceneId = sceneIdFrom(actionParams);
-      if (!sceneId) { showToast('缺少 sceneId', 'warning'); return; }
+      if (!sceneId) { showToast('缺少 sceneId', 'warning'); return actionFail('缺少 sceneId，未做任何修改'); }
       const raw = actionParams?.dialogues;
       // 智能体写的台词必须走与拆分阶段同一套校验：一行一个说话人、说话人落在出场角色里。
       // 少了这一步，模型把两个人的话写进同一行会原样落库，视频里开口的人跟着错。
@@ -445,21 +480,23 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     } else if (action === 'move_scene') {
       const sceneId = sceneIdFrom(actionParams);
       const direction = actionParams?.direction === 'down' ? 'down' : 'up';
-      if (!sceneId) { showToast('缺少 sceneId', 'warning'); return; }
+      if (!sceneId) { showToast('缺少 sceneId', 'warning'); return actionFail('缺少 sceneId，未做任何修改'); }
       sceneActions.moveScene(sceneId, direction as 'up' | 'down');
       toastOk(`已${direction === 'up' ? '上移' : '下移'}分镜`);
+      return actionOk(`分镜 #${sceneId} 已${direction === 'up' ? '上移' : '下移'}一步`, { sceneId, direction });
     } else if (action === 'reorder_scenes') {
       const ids: number[] = Array.isArray(actionParams?.sceneIds) ? actionParams.sceneIds.map(Number) : [];
-      if (ids.length === 0) { showToast('sceneIds 为空', 'warning'); return; }
+      if (ids.length === 0) { showToast('sceneIds 为空', 'warning'); return actionFail('sceneIds 为空，未做任何修改'); }
       const byId = new Map(scenes.map((s) => [s.id, s]));
       const reordered = ids.map((id) => byId.get(id)).filter(Boolean) as typeof scenes;
-      if (reordered.length !== scenes.length) { showToast('sceneIds 与当前分镜不匹配', 'warning'); return; }
+      if (reordered.length !== scenes.length) { showToast('sceneIds 与当前分镜不匹配', 'warning'); return actionFail('sceneIds 与当前分镜不匹配（必须覆盖全部分镜），未做任何修改'); }
       sceneActions.reorderScenes(reordered);
       toastOk('分镜顺序已更新');
+      return actionOk(`已按给定顺序重排 ${reordered.length} 个分镜`, { count: reordered.length });
     }
     // 角色 CRUD（资源库）
     else if (action === 'create_character') {
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       const payload: Record<string, unknown> = {
         project_id: state.currentProjectId!,
         name: String(actionParams?.name || '新角色').trim() || '新角色',
@@ -518,6 +555,14 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
             held_props: actionParams?.held_props || '',
             costume_id: actionParams?.costume_id ?? null,
             tags: actionParams?.tags || '[]',
+            // 快捷参数与用户自定义属性变量一并入库，出图时由 buildStatePrompts 拼装
+            expression: actionParams?.expression || '',
+            pose: actionParams?.pose || '',
+            lighting: actionParams?.lighting || '',
+            time_of_day: actionParams?.time_of_day || '',
+            weather: actionParams?.weather || '',
+            prompt_extra: actionParams?.prompt_extra || '',
+            custom_attributes: actionParams?.custom_attributes || [],
           } as any);
           toastOk(`已创建角色状态「${created.name}」`);
           resourceActions.fetchProjectCharacters?.();
@@ -558,14 +603,38 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     } else if (action === 'delete_character') {
       const id = Number(actionParams?.characterId);
       if (!id) return { success: false, error: '缺少 characterId' };
-      return resourceActions.deleteCharacter(id)
-        .then(() => {
+      if (!ensureProject()) return actionFail('未选择项目，未删除任何角色');
+      const target = (state.projectCharacters || []).find((c: any) => Number(c.id) === id);
+      const name = String(target?.name || '').trim();
+      return (async () => {
+        try {
+          // 删除前先解除分镜绑定：只删角色本体会让分镜继续引用一个不存在的名字。
+          let unbound = 0;
+          if (name) {
+            for (const scene of scenes) {
+              const cast = Array.isArray(scene.characters) ? scene.characters : [];
+              if (!cast.some((c: any) => String(typeof c === 'string' ? c : c?.name) === name)) continue;
+              const next = cast.filter((c: any) => String(typeof c === 'string' ? c : c?.name) !== name);
+              const res = await fetch(`/api/storyboards/${scene.id}/content`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ characters: next }),
+              });
+              if (res.ok) unbound += 1;
+            }
+            if (unbound) await Promise.resolve(sceneActions.refreshScenes?.()).catch(() => undefined);
+          }
+          await resourceActions.deleteCharacter(id);
           toastOk(`角色 #${id} 已删除`);
           resourceActions.fetchProjectCharacters();
           notifyLibraryChanged('characters');
-          return `角色 #${id} 已删除`;
-        })
-        .catch(fail('删除角色失败'));
+          return `角色 #${id}${name ? `「${name}」` : ''} 已删除${unbound ? `，并从 ${unbound} 个分镜解绑` : ''}（白膜/状态/服装/设定图一并清理）`;
+        } catch (e: any) {
+          const msg = toErrorMessage(e) || '删除角色失败';
+          showToast(msg, 'error');
+          return actionFail(msg);
+        }
+      })();
     } else if (action === 'delete_character_state') {
       // 删除单个角色状态图（含白膜：白膜也是 is_base_model 的状态记录）
       const cid = Number(actionParams?.characterId);
@@ -576,7 +645,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           const states = await fetchCharacterStates(cid);
           const target = states.find((s: any) => s.id === sid);
           if (!target) return { success: false, error: `角色状态 #${sid} 不存在` };
-          await deleteCharacterState(cid, sid);
+          await deleteCharacterState(cid, sid, state.currentProjectId);
           const isBase = !!target.is_base_model;
           const label = isBase ? '白膜' : `状态「${target.name || `#${sid}`}」`;
           const derived = isBase ? states.filter((s: any) => !s.is_base_model).length : 0;
@@ -603,10 +672,10 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           const base = states.find((s: any) => s.is_base_model);
           if (!base) return { success: false, error: '该角色尚无白膜' };
           const derived = states.filter((s: any) => !s.is_base_model);
-          await deleteCharacterState(cid, base.id);
+          await deleteCharacterState(cid, base.id, state.currentProjectId);
           if (cascade) {
             for (const s of derived) {
-              try { await deleteCharacterState(cid, s.id); } catch { /* 忽略单个失败 */ }
+              try { await deleteCharacterState(cid, s.id, state.currentProjectId); } catch { /* 忽略单个失败 */ }
             }
           }
           resourceActions.fetchProjectCharacters?.();
@@ -624,7 +693,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     }
     // 场景库（Studio）CRUD：资源面板「场景」页的真实数据源
     else if (action === 'create_studio') {
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       const name = String(actionParams?.name || '').trim();
       if (!name) return { success: false, error: '缺少场景名称' };
       return createStudio({
@@ -658,6 +727,60 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           return `场景「${s.name}」（ID:${s.id}）已更新`;
         })
         .catch(fail('更新场景失败'));
+    } else if (action === 'set_studio_scene_image') {
+      // 智能体看图后为影棚选定出图参考场景图（九宫格单格 / 环境正面照 / 合成图 / 封面）
+      return (async () => {
+        if (!state.currentProjectId) return actionFail('未选择项目');
+        const sid = Number(actionParams?.studioId);
+        const sname = String(actionParams?.studioName || '').trim();
+        const source = String(actionParams?.source || 'tile').toLowerCase();
+        const studios = await listStudios(state.currentProjectId).catch(() => []);
+        const studio: any = sid
+          ? studios.find((x: any) => Number(x.id) === sid)
+          : studios.find((x: any) => String(x.name || '').trim().toLowerCase() === sname.toLowerCase());
+        if (!studio) return actionFail(sid ? `场景库中没有 ID=${sid} 的影棚` : `场景库中没有名为「${sname}」的影棚`);
+        let url = '';
+        let label = '';
+        if (source === 'tile') {
+          const idx = Number(actionParams?.index);
+          if (!(idx >= 1 && idx <= 9)) {
+            return actionFail('index 必须是 1-9（九宫格行优先编号：左上=1，右上=3，左下=7，右下=9）');
+          }
+          const tiles: string[] = Array.isArray(studio.nine_grid_tiles) ? studio.nine_grid_tiles : [];
+          if (!tiles.length) {
+            return actionFail('该影棚的九宫格还没有拆分出单格图，请先用 generate_studio_nine_grid 生成，或稍后重试');
+          }
+          url = String(tiles[idx - 1] || '');
+          label = `九宫格第${idx}格`;
+        } else if (source === 'environment') {
+          const eid = Number(actionParams?.environmentId);
+          const ename = String(actionParams?.environmentName || '').trim().toLowerCase();
+          const detail = await fetch(`/api/studios/${studio.id}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          const envs: any[] = Array.isArray(detail?.environments) ? detail.environments : [];
+          const env = eid
+            ? envs.find((e) => Number(e.id) === eid)
+            : envs.find((e) => String(e.name || '').trim().toLowerCase() === ename);
+          if (!env) return actionFail('该影棚未关联对应环境，请先确认环境名称/ID');
+          if (!env.image_url) return actionFail(`环境「${env.name}」还没有正面照片，请先生成环境图`);
+          url = String(env.image_url);
+          label = `环境「${env.name}」正面照`;
+        } else if (source === 'nine_grid') {
+          url = String(studio.nine_grid_image_url || '');
+          label = '九宫格合成图';
+        } else if (source === 'cover') {
+          url = String(studio.cover_image_url || '');
+          label = '封面图';
+        } else {
+          return actionFail('source 必须是 tile / environment / nine_grid / cover');
+        }
+        if (!url) return actionFail('没有可用的候选图片');
+        await updateStudio(studio.id, { sceneImageUrl: url });
+        loadStudios();
+        notifyLibraryChanged('studios');
+        return `已为场景「${studio.name}」（ID:${studio.id}）选定场景图：${label}。后续该影棚出图会优先使用这张图作为场景参考。`;
+      })();
     } else if (action === 'delete_studio') {
       const id = Number(actionParams?.studioId ?? actionParams?.locationId);
       if (!id) return { success: false, error: '缺少 studioId' };
@@ -672,7 +795,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     }
     // 道具库（资源面板「道具」页，data/props.json）
     else if (action === 'create_prop') {
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       const name = String(actionParams?.name || '').trim();
       if (!name) return { success: false, error: '缺少道具名称 name' };
       // 道具按名称唯一：已有同名道具时改为补全字段，避免同一件物品在道具库里重复
@@ -730,7 +853,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     }
     // 分镜地点（Scenes，用于分镜绑定；与场景库 Studio 独立）
     else if (action === 'create_location') {
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       const name = String(actionParams?.name || '').trim() || '新地点';
       return resourceActions.createLocation({ project_id: state.currentProjectId!, name, description: actionParams?.description })
         .then((s: any) => {
@@ -762,9 +885,9 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     }
     // 剧本
     else if (action === 'create_script') {
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       const content = String(actionParams?.content || '');
-      if (!content.trim()) { showToast('剧本内容不能为空', 'warning'); return; }
+      if (!content.trim()) { showToast('剧本内容不能为空', 'warning'); return actionFail('剧本内容为空，未创建任何剧本'); }
       return createScriptApi({
         projectId: state.currentProjectId!,
         title: actionParams?.title || '新剧本',
@@ -773,8 +896,15 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       })
         .then((res) => {
           toastOk(`已创建剧本「${actionParams?.title || '新剧本'}」`);
-          // 刷新 scripts 列表
           setState('currentScriptId' as any, res.scriptId);
+          // 左侧剧本列表即时刷新（与 update_script / delete_script 对齐）：
+          // 只设 currentScriptId 不会重载 scripts 数组，新剧本要手动刷新才可见
+          window.dispatchEvent(new CustomEvent('reload-scripts', {
+            detail: {
+              projectId: state.currentProjectId,
+              episodeNumber: Number(actionParams?.episodeNumber) || 1,
+            },
+          }));
           // 剧本刚创作完：把结果与拆分口径一起回喂，避免模型未经用户确认就 auto_storyboard
           return `已创建剧本「${actionParams?.title || '新剧本'}」（ID:${res.scriptId}）并设为当前参考剧本。` +
             '请按【剧本完成后的拆分确认（默认强制）】用 ask 询问用户是否拆分为分镜，用户确认前禁止执行 auto_storyboard。';
@@ -785,41 +915,68 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       // AI 编写/修订每一集的大纲都落在这里；content 为该集全文整体替换。
       const content = String(actionParams?.content ?? '');
       if (!content.trim()) return { success: false, error: 'content 不能为空：写入大纲需提供该集完整正文' };
-      const scriptId = Number(actionParams?.scriptId);
-      const episodeNumber = Number(actionParams?.episodeNumber);
-      const scripts = Array.isArray(state.scripts) ? state.scripts : [];
-      let target: any = null;
-      if (Number.isFinite(scriptId) && scriptId > 0) target = scripts.find((sc: any) => Number(sc.id) === scriptId);
-      if (!target && Number.isFinite(episodeNumber) && episodeNumber > 0) {
-        target = scripts.find((sc: any) => Number(sc.episode_number) === episodeNumber);
-      }
-      if (!target && state.currentScriptId) {
-        target = scripts.find((sc: any) => Number(sc.id) === Number(state.currentScriptId));
-      }
-      if (!target) {
-        const epHint = Number.isFinite(episodeNumber) && episodeNumber > 0 ? `第 ${episodeNumber} 集` : '当前集';
-        return { success: false, error: `未找到${epHint}绑定的剧本。请先用 create_script（带 episodeNumber）新建该集剧本再写入大纲。` };
-      }
-      const title = actionParams?.title != null ? String(actionParams.title) : (target.title || `第${target.episode_number || 1}集`);
-      // 只有“该集此前没有正文”才算首次定稿（即创作完剧本）；日常修订不重复追问拆分
-      const prevContent = Number(target.id) === Number(state.currentScriptId)
-        ? String(state.scriptContent || '')
-        : String(target?.content || '');
-      const isFirstDraft = !prevContent.trim();
-      return Promise.resolve(updateScriptApi(target.id, title, content))
-        .then(() => {
-          // 当前集：同步工作台状态使大纲面板即时刷新；并通知剧本列表重新加载
-          if (Number(target.id) === Number(state.currentScriptId)) {
-            setState('scriptContent', content);
-            setState('scriptTitle', title);
+      return (async () => {
+        const scriptId = Number(actionParams?.scriptId);
+        const episodeNumber = Number(actionParams?.episodeNumber);
+        // 目标解析以工程落盘数据为准：客户端 state.scripts 只是缓存，
+        // 列表未刷新 / 刚删除 / 其它窗口新建时用它判断会误报「未找到剧本」
+        // 或把更新打到已删除的 id 上（PUT 404），表现为智能体写入不了剧本。
+        let scripts: any[] = [];
+        try {
+          const res = await fetch(`/api/scripts/project/${state.currentProjectId}`);
+          if (res.ok) {
+            const data = await res.json();
+            scripts = Array.isArray(data.scripts) ? data.scripts : [];
           }
-          window.dispatchEvent(new CustomEvent('reload-scripts', { detail: { projectId: state.currentProjectId } }));
-          const done = `已更新${title}（#${target.id}，第${target.episode_number || 1}集）正文 ${content.length} 字，大纲面板已同步渲染`;
-          return isFirstDraft
-            ? `${done}\n该集大纲首次定稿，请按【剧本完成后的拆分确认（默认强制）】用 ask 询问用户是否拆分为分镜，用户确认前禁止执行 auto_storyboard。`
-            : done;
-        })
-        .catch((e: any) => ({ success: false, error: e?.message || '更新剧本正文失败' }));
+        } catch {
+          // 读取失败才退回客户端缓存
+        }
+        if (scripts.length === 0 && Array.isArray(state.scripts) && state.scripts.length > 0) {
+          scripts = state.scripts as any[];
+        }
+        let target: any = null;
+        if (Number.isFinite(scriptId) && scriptId > 0) target = scripts.find((sc: any) => Number(sc.id) === scriptId);
+        if (!target && Number.isFinite(episodeNumber) && episodeNumber > 0) {
+          // 同一集允许多个剧本：按集数命中多个时不得自行挑选，必须让用户选择
+          const matches = scripts.filter((sc: any) => Number(sc.episode_number) === episodeNumber);
+          if (matches.length > 1) {
+            const list = matches.map((sc: any) => `《${sc.title || '未命名'}》(ID:${sc.id})`).join('、');
+            return {
+              success: false,
+              error: `第 ${episodeNumber} 集有多个剧本：${list}。请用 ask 列出这些剧本让用户选择，收到回答后带 scriptId 重新调用 update_script。`,
+            };
+          }
+          target = matches[0] || null;
+        }
+        if (!target && state.currentScriptId) {
+          target = scripts.find((sc: any) => Number(sc.id) === Number(state.currentScriptId));
+        }
+        if (!target) {
+          const epHint = Number.isFinite(episodeNumber) && episodeNumber > 0 ? `第 ${episodeNumber} 集` : '当前集';
+          return { success: false, error: `未找到${epHint}绑定的剧本。请先用 create_script（带 episodeNumber）新建该集剧本再写入大纲。` };
+        }
+        const title = actionParams?.title != null ? String(actionParams.title) : (target.title || `第${target.episode_number || 1}集`);
+        // 只有“该集此前没有正文”才算首次定稿（即创作完剧本）；日常修订不重复追问拆分
+        const prevContent = Number(target.id) === Number(state.currentScriptId)
+          ? String(state.scriptContent || target.content || '')
+          : String(target?.content || '');
+        const isFirstDraft = !prevContent.trim();
+        try {
+          await updateScriptApi(target.id, title, content);
+        } catch (e: any) {
+          return { success: false, error: e?.message || '更新剧本正文失败' };
+        }
+        // 当前集：同步工作台状态使大纲面板即时刷新；并通知剧本列表重新加载
+        if (Number(target.id) === Number(state.currentScriptId)) {
+          setState('scriptContent', content);
+          setState('scriptTitle', title);
+        }
+        window.dispatchEvent(new CustomEvent('reload-scripts', { detail: { projectId: state.currentProjectId } }));
+        const done = `已更新${title}（#${target.id}，第${target.episode_number || 1}集）正文 ${content.length} 字，大纲面板已同步渲染`;
+        return isFirstDraft
+          ? `${done}\n该集大纲首次定稿，请按【剧本完成后的拆分确认（默认强制）】用 ask 询问用户是否拆分为分镜，用户确认前禁止执行 auto_storyboard。`
+          : done;
+      })();
     } else if (action === 'delete_script') {
       const id = Number(actionParams?.scriptId);
       if (!id) return actionFail('缺少 scriptId，未删除任何剧本');
@@ -852,9 +1009,9 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         });
     } else if (action === 'generate_base_model') {
       const cid = Number(actionParams?.characterId);
-      if (!cid) { showToast('缺少 characterId', 'warning'); return; }
-      if (!state.currentProjectId) { showToast('未选择项目', 'warning'); return; }
-      if (!state.currentImageModel) { showToast('请先选择图像生成模型', 'warning'); return; }
+      if (!cid) { showToast('缺少 characterId', 'warning'); return actionFail('缺少 characterId，未启动白膜生成'); }
+      if (!state.currentProjectId) { showToast('未选择项目', 'warning'); return actionFail('未选择项目，未启动白膜生成'); }
+      if (!state.currentImageModel) { showToast('请先选择图像生成模型', 'warning'); return actionFail('未选择图像生成模型，未启动白膜生成'); }
       return (async () => {
         try {
           // 重生成口径统一收口在 characterBaseModel：失败可重做、缺张只补那张、在途任务不重复付费提交
@@ -889,7 +1046,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       })();
     } else if (action === 'generate_studio_nine_grid') {
       // 出图门禁的影棚项：影棚没有场景图时，由智能体直接补生成，不必让用户去资源面板翻
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       if (!state.currentImageModel) return { success: false, error: '未选择图像生成模型，请先在工程设置里选择' };
       const sid = Number(actionParams?.studioId);
       const sname = String(actionParams?.studioName || '').trim();
@@ -922,7 +1079,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         .catch(fail('影棚九宫格生成失败'));
     } else if (action === 'generate_prop_image') {
       // 出图门禁的道具项：已入库道具必须有道具图，缺图时由智能体补生成
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       if (!state.currentImageModel) return { success: false, error: '未选择图像生成模型，请先在工程设置里选择' };
       const pid = Number(actionParams?.propId);
       const pname = String(actionParams?.propName || '').trim();
@@ -964,19 +1121,28 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       const id = actionParams?.scriptId == null ? null : Number(actionParams.scriptId);
       setState('currentScriptId', id);
       toastOk(id ? `已绑定剧本 #${id}` : '已解绑参考剧本');
+      return actionOk(id ? `已绑定剧本 #${id}` : '已解绑参考剧本', { scriptId: id });
     } else if (action === 'switch_episode') {
       const ep = Number(actionParams?.episodeNumber);
-      if (!Number.isFinite(ep) || ep <= 0) { showToast('episodeNumber 非法', 'warning'); return; }
+      if (!Number.isFinite(ep) || ep <= 0) { showToast('episodeNumber 非法', 'warning'); return actionFail('episodeNumber 必须是正整数，未切换集数'); }
       setState('currentEpisode', ep);
       toastOk(`已切换到第 ${ep} 集`);
+      return actionOk(`已切换到第 ${ep} 集`, { episodeNumber: ep });
     }
     // 项目
     else if (action === 'update_project') {
-      if (!ensureProject()) return;
+      if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
       const fields = actionParams?.fields || {};
-      updateProjectApi(state.currentProjectId!, fields)
-        .then(() => toastOk('项目已更新'))
-        .catch(toastErr('项目更新失败'));
+      return updateProjectApi(state.currentProjectId!, fields)
+        .then(() => {
+          toastOk('项目已更新');
+          return actionOk('项目信息已更新', { fields: Object.keys(fields) });
+        })
+        .catch((e: any) => {
+          const msg = toErrorMessage(e) || '项目更新失败';
+          showToast(msg, 'error');
+          return actionFail(msg);
+        });
     }
     // 工程设置（图片/视频分辨率与画面比例，存工程 data/project_settings.json）
     else if (action === 'get_project_settings') {

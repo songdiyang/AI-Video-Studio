@@ -16,10 +16,10 @@
 import { readDoc, writeDoc, resolveLocalPath, getActiveProjectPath } from './localStore';
 import { resolveModel, getOfflineModels, chatText, type OfflineModel } from './localAI';
 import { resolveScriptReferences } from './localScripts';
-import { loadEffectiveWriter } from './projectSettings';
+import { loadEffectiveWriter, loadEffectiveArtStylePrompt } from './projectSettings';
 import { writerVoiceDigest } from './writerStyle';
 import { restStore } from './localRest';
-import { enforceSceneDialogues, normalizeSceneDialogues, buildSubjectDefinition, buildDialogueClause, type DialogueCheck } from './sceneDialogues';
+import { enforceSceneDialogues, normalizeSceneDialogues, buildSubjectDefinition, buildDialogueClause, estimateShotDuration, type DialogueCheck } from './sceneDialogues';
 import { toErrorMessage } from '../utils/errorMessage';
 
 // ==================== 文档类型（对齐 localApiRouter，仅取所需字段） ====================
@@ -184,8 +184,8 @@ const SPLIT_SYSTEM =
   '"buildings":[{"name":"该地点涉及的建筑名","view":"镜头需要的视角 interior=室内/exterior=室外"}],' +
   '"environments":[{"name":"环境名","description":"地形/天气/时段简述，用于出图","terrainType":"地形类型"}],' +
   '"buildingsLibrary":[{"name":"建筑名","description":"外观简述，用于出图","interiorExterior":"interior|exterior|both"}]}]}。' +
-  '要求：1) 拆分为 6-15 个镜头，完整覆盖剧本主要情节与转折；2) description / *_prompt 具体、可视化、可直接用于 AI 出图出视频；' +
-  '3) 全部使用中文；4) duration 为整数秒；' +
+  '要求：1) 拆分为 6-15 个镜头，完整覆盖剧本主要情节与转折；同一连续动作或同一段对话尽量放在一个镜头内，不要把一个连续动作拆成多个短镜头造成画面跳跃；2) description / *_prompt 具体、可视化、可直接用于 AI 出图出视频；' +
+  '3) 全部使用中文；4) duration 字段可省略：系统会按台词字数与动作节奏自动计算镜头时长（台词多、动作多的镜头会自动更长）；' +
   '5) 顶层 characters / locations 为资源清单，需去重并覆盖所有分镜中出现的角色与地点，每个都给出可视化简述；' +
   '6) props 只列对画面一致性有影响、且在 2 个及以上镜头重复出现的物品（如武器、信物、车辆、招牌菜）；' +
   '只在单个镜头出现的临时物件写进 description 即可，不要列入 props；顶层 props 需与各镜头 props 名称一致，分镜内 props 写名称字符串；' +
@@ -199,14 +199,23 @@ const SPLIT_SYSTEM =
   '9) 顶层 characters 的 description 必须给出 2-3 个画面中稳定可见的静态特征（发型/体型/服饰/显著标志），' +
   '因为视频模型不认识剧本里的角色名，只能靠这些外貌特征把台词与开口说话的人对应上；' +
   '10) 台词与旁白的文字笔调沿用剧本正文（同一执笔写手），只做必要拆分与压缩，不得改写成通用解说腔；' +
+  '11) 所有 description 与 *_prompt 不得包含画风、渲染风格、材质或引擎类描述（如 3D渲染/PBR/赛璐璐/写实电影/胶片质感/水彩/水墨等），只写画面内容；画风统一由工程设置注入，任何字段都不得自行声明画风；' +
   '但上述 JSON 字段规则、说话人口径与 description 的可出图要求一律优先于文风沿用。';
 
-function buildSplitUserPrompt(scriptTitle: string, content: string, writerDigest = ''): string {
+function buildSplitUserPrompt(scriptTitle: string, content: string, writerDigest = '', artStyle = ''): string {
   const safe = (content || '').slice(0, 12000);
   const style = writerDigest.trim()
     ? `【本集执笔写手笔法（仅供台词/旁白沿用，不得因此改变输出结构）】\n${writerDigest.trim()}\n\n`
     : '';
-  return `${style}剧本标题：${scriptTitle || '未命名'}\n\n剧本正文：\n${safe}\n\n请据此拆分分镜并只输出 JSON。`;
+  // 工程美术风格只作为拆分时的语境参考：画风由系统在出图/出视频时统一注入，
+  // 拆分产出的人物/道具/环境简述与 *_prompt 只写画面内容，混入画风词会在资源卡片上暴露且重复注入。
+  const art = artStyle.trim()
+    ? `【工程统一美术风格（仅用于生成，由系统注入）】${artStyle.trim()}\n`
+      + '拆分产出的 description / video_prompt / first_frame_prompt / last_frame_prompt 与资源简述一律不得写入画风、渲染风格、材质或引擎类描述'
+      + '（如「3D动画渲染」「PBR材质」「赛璐璐」「体积雾」「写实电影」「胶片质感」等），也不得写成与之冲突的风格词；'
+      + '这些字段只写画面内容本身（人物长相/体型/服装、道具外观、环境与光线、镜头内容），画风由系统在出图出视频时统一追加。\n\n'
+    : '';
+  return `${art}${style}剧本标题：${scriptTitle || '未命名'}\n\n剧本正文：\n${safe}\n\n请据此拆分分镜并只输出 JSON。`;
 }
 
 /**
@@ -526,7 +535,8 @@ export async function ensureStudioByName(
   return true;
 }
 
-/** 在 characters 文档中按名称去重补齐角色，返回新建数量 */
+/** 在 characters 文档中按名称去重补齐角色，返回新建数量；
+ * 新角色同时建立白膜状态（日常服饰形象的基础层），三视图仍由用户按需生成，拆分不自动付费出图 */
 async function ensureCharacters(
   path: string,
   projectId: number | null,
@@ -541,10 +551,11 @@ async function ensureCharacters(
       .map((it: any) => String(it?.name ?? '').trim().toLowerCase()),
   );
   let created = 0;
+  const fresh: any[] = [];
   for (const c of characters) {
     const key = c.name.toLowerCase();
     if (existing.has(key)) continue;
-    doc.items.push({
+    const ch = {
       id: doc.nextId++,
       project_id: projectId,
       name: c.name,
@@ -553,11 +564,47 @@ async function ensureCharacters(
       appearance: c.description,
       created_at: now,
       updated_at: now,
-    });
+    };
+    doc.items.push(ch);
+    fresh.push(ch);
     existing.add(key);
     created++;
   }
   if (created > 0) restStore.saveDoc(path, 'characters', doc);
+  if (fresh.length) {
+    // 白膜随角色一起就绪：名称与 services/characterBaseModel 的 BASE_STATE_NAME 一致；
+    // 形象取拆分产出的日常服饰描述，是否出图由用户在角色页决定。
+    const sdoc = await restStore.loadDoc(path, 'characterStates');
+    const haveBase = new Set(
+      sdoc.items.filter((s: any) => s?.is_base_model).map((s: any) => String(s.character_id)),
+    );
+    for (const ch of fresh) {
+      if (haveBase.has(String(ch.id))) continue;
+      sdoc.items.push({
+        id: sdoc.nextId++,
+        character_id: ch.id,
+        project_id: projectId,
+        name: '白膜',
+        description: ch.base_appearance || '',
+        appearance: ch.base_appearance || '',
+        personality: '',
+        outfit: '',
+        is_base_model: true,
+        is_active: false,
+        image_url: '',
+        front_view_url: '',
+        side_view_url: '',
+        back_view_url: '',
+        state_category: 'daily',
+        tags: '[]',
+        generation_status: 'idle',
+        generation_error: null,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    restStore.saveDoc(path, 'characterStates', sdoc);
+  }
   return created;
 }
 
@@ -690,27 +737,34 @@ interface AutoGenArgs {
 
 async function handleAutoGenerate({ scriptId, projectId, body }: AutoGenArgs): Promise<Response> {
   const ep = Number(body?.episodeNumber || body?.episode || 1) || 1;
-  // 解析工程路径：优先 projectId，其次活动工程
-  const path = await pathFor(projectId ?? null);
+  // 工程归属：URL 参数优先，其次调用方在 body 里的 projectId
+  // （AI 助手以 scriptId 走 URL，工程只能用 body 携带），最后回退活动工程。
+  const bodyProjectId = Number(body?.projectId);
+  const requestedProjectId = projectId
+    ?? (Number.isFinite(bodyProjectId) && bodyProjectId > 0 ? bodyProjectId : null);
+  const path = await pathFor(requestedProjectId);
   if (!path) return jsonResponse({ success: false, message: '未打开本地工程，无法拆分分镜' }, 400);
 
   // 解析剧本正文与归属
   let content = typeof body?.referenceScriptContent === 'string' ? body.referenceScriptContent.trim() : '';
   let scriptTitle = typeof body?.referenceScriptTitle === 'string' ? body.referenceScriptTitle : '';
-  let resolvedProjectId = projectId ?? null;
+  let resolvedProjectId = requestedProjectId;
   let scope: string;
 
   if (scriptId) {
     scope = scopeForScript(scriptId);
-    if (!content) {
-      const doc = await loadScripts(path);
-      const found = doc.scripts.find((s) => s.id === scriptId) || null;
-      if (found) {
+    // 工程归属始终从剧本元数据解析：AI 助手会直接带 referenceScriptContent 调用，
+    // 此时仍必须拿到剧本的 project_id，否则角色/影棚/环境/建筑/道具补齐会因归属为空整段跳过，
+    // 出现「分镜里有角色和地点，资源库却是空的」。
+    const doc = await loadScripts(path);
+    const found = doc.scripts.find((s) => s.id === scriptId) || null;
+    if (found) {
+      if (!content) {
         const [hydrated] = await resolveScriptReferences([found as any]);
         content = (hydrated as any).content || '';
         scriptTitle = scriptTitle || (hydrated as any).title || '';
-        resolvedProjectId = resolvedProjectId ?? (hydrated as any).project_id ?? null;
       }
+      resolvedProjectId = resolvedProjectId ?? (found as any).project_id ?? null;
     }
   } else {
     scope = scopeForStandalone(Number(resolvedProjectId), ep);
@@ -741,13 +795,17 @@ async function handleAutoGenerate({ scriptId, projectId, body }: AutoGenArgs): P
       ? `${eff.writer.name}：${writerVoiceDigest(eff.stylePrompt, 150)}`
       : '';
   } catch { /* 读不到写手就按原样拆分，不阻塞 */ }
+  let artStylePrompt = '';
+  try {
+    artStylePrompt = await loadEffectiveArtStylePrompt(resolvedProjectId);
+  } catch { /* 读不到风格就按原样拆分，不阻塞 */ }
   let rawContent = '';
   try {
     const gen = await chatText({
       model,
       messages: [
         { role: 'system', content: SPLIT_SYSTEM },
-        { role: 'user', content: buildSplitUserPrompt(scriptTitle, content, writerDigest) },
+        { role: 'user', content: buildSplitUserPrompt(scriptTitle, content, writerDigest, artStylePrompt) },
       ],
       temperature: 0.6,
     });
@@ -816,7 +874,16 @@ async function handleAutoGenerate({ scriptId, projectId, body }: AutoGenArgs): P
     chk.unknown.forEach((n) => dialogueStat.unknown.add(n));
     const id = doc.nextId++;
     const index = Number.isFinite(raw?.index) ? Number(raw.index) : baseIndex + i + 1;
-    doc.scenes.push(toScene(raw, scope, id, index));
+    // 时长按台词/旁白字数与动作节奏计算，避免模型随手给 3 秒导致视频被截断、镜头割裂
+    const timing = estimateShotDuration({
+      dialogues: raw?.dialogues,
+      dialogue: raw?.dialogue,
+      voiceover: raw?.voiceover,
+      description,
+      hasAction: raw?.hasAction,
+      cameraMovement: raw?.cameraMovement,
+    });
+    doc.scenes.push(toScene({ ...raw, duration: timing }, scope, id, index));
     if (description) existingDescs.add(description);
     added++;
   });

@@ -20,6 +20,15 @@ writeFileSync(join(projectDir, 'data', 'storyboards.json'), JSON.stringify({
   nextId: 2,
   scenes: [{ id: 1, index: 0, description: '雨夜巷口', variables: { duration: 5, dialogues: [] } }],
 }));
+writeFileSync(join(projectDir, 'data', 'character_states.json'), JSON.stringify({
+  nextId: 2,
+  items: [{
+    id: 1, character_id: 1, name: '白膜', is_base_model: true, is_active: false,
+    appearance: '粗糙皮肤，深色眉毛', personality: '沉默寡言',
+    front_view_url: 'front.png', side_view_url: 'side.png', back_view_url: 'back.png',
+    generation_status: 'completed', tags: '[]', custom_attributes: '[]',
+  }],
+}));
 
 const transport = new StdioClientTransport({
   command: process.execPath,
@@ -38,9 +47,11 @@ const check = (name, cond, extra = '') => {
 };
 
 const tools = await client.listTools();
-check('tools/list 暴露齐全', tools.tools.length >= 15, `got ${tools.tools.length}`);
+check('tools/list 暴露齐全', tools.tools.length >= 20, `got ${tools.tools.length}`);
 const names = tools.tools.map((t) => t.name);
-for (const required of ['list_projects', 'project_summary', 'call_api', 'list_scenes', 'update_scene', 'delete_scene', 'create_character', 'create_snapshot', 'list_snapshots']) {
+for (const required of ['list_projects', 'project_summary', 'call_api', 'list_scenes', 'update_scene', 'delete_scene',
+  'create_character', 'list_character_states', 'create_character_state', 'update_character_state', 'delete_character_state',
+  'create_snapshot', 'list_snapshots']) {
   check(`工具存在：${required}`, names.includes(required));
 }
 
@@ -72,6 +83,53 @@ const character = textOf(await client.callTool({ name: 'create_character', argum
 check('create_character 落盘', character.character?.id === 1);
 const charsDoc = JSON.parse(readFileSync(join(projectDir, 'data', 'characters.json'), 'utf8'));
 check('characters.json 形状正确', charsDoc.items?.length === 1 && charsDoc.nextId === 2);
+
+// 角色状态：白膜就绪 → 新建派生状态（属性变量）→ 更新 → 删除
+const stateList = textOf(await client.callTool({ name: 'list_character_states', arguments: { projectPath: projectDir, characterId: 1 } }));
+check('list_character_states 命中白膜', stateList.states?.length === 1 && stateList.states[0].is_base_model === true && stateList.states[0].views_ready === true);
+const createdState = textOf(await client.callTool({ name: 'create_character_state', arguments: {
+  projectPath: projectDir, characterId: 1, name: '雨夜', pose: '站立',
+  custom_attributes: [{ key: '情绪', value: '紧张' }],
+} }));
+check('create_character_state 写入属性变量', createdState.state?.id === 2 && createdState.state?.custom_attributes?.[0]?.key === '情绪');
+const updatedState = textOf(await client.callTool({ name: 'update_character_state', arguments: {
+  projectPath: projectDir, stateId: 2, patch: { weather: '雪', custom_attributes: [{ key: '天气', value: '雪' }] },
+} }));
+check('update_character_state 生效', updatedState.state?.weather === '雪' && updatedState.state?.custom_attributes?.[0]?.value === '雪');
+const readState = textOf(await client.callTool({ name: 'read_character_state', arguments: { projectPath: projectDir, stateId: 2 } }));
+check('read_character_state 返回完整记录', readState.name === '雨夜' && readState.pose === '站立' && Array.isArray(readState.tags));
+const stateDeleteRejected = await client.callTool({ name: 'delete_character_state', arguments: { projectPath: projectDir, stateId: 2, confirm: false } });
+check('delete_character_state 未确认被拒绝', stateDeleteRejected.isError === true);
+const stateDeleted = textOf(await client.callTool({ name: 'delete_character_state', arguments: { projectPath: projectDir, stateId: 2, confirm: true } }));
+check('delete_character_state 执行且快照', stateDeleted.ok === true && Boolean(stateDeleted.snapshot?.id));
+
+// 分镜：旁白 / 运动分镜 / 首尾帧与视频提示词 / 台词前缀校验
+const sceneCreated = textOf(await client.callTool({ name: 'create_scene', arguments: {
+  projectPath: projectDir, description: '屋檐下', duration: 6, voiceover: '雪还在下', hasAction: true, characters: ['外部智能体创建的角色'],
+} }));
+check('create_scene 写入旁白与运动分镜', sceneCreated.scene?.variables?.voiceover === '雪还在下' && sceneCreated.scene?.variables?.hasAction === true);
+const scenePatched = textOf(await client.callTool({ name: 'update_scene', arguments: {
+  projectPath: projectDir, sceneId: sceneCreated.scene.id,
+  patch: { first_frame_prompt: '屋檐积雪', video_prompt: '雪夜屋檐', cameraMovement: '缓慢推进' },
+} }));
+check('update_scene 支持首尾帧/视频提示词与运镜', scenePatched.scene?.first_frame_prompt === '屋檐积雪' && scenePatched.scene?.video_prompt === '雪夜屋檐' && scenePatched.scene?.variables?.cameraMovement === '缓慢推进');
+const dialogueOk = textOf(await client.callTool({ name: 'update_scene_dialogues', arguments: {
+  projectPath: projectDir, sceneId: sceneCreated.scene.id,
+  dialogues: [{ character: '外部智能体创建的角色', line: '他转过身来告诉我：别动。' }],
+} }));
+check('台词正文中间冒号不被误判', dialogueOk.count === 1);
+const dialogueRejected = await client.callTool({ name: 'update_scene_dialogues', arguments: {
+  projectPath: projectDir, sceneId: sceneCreated.scene.id,
+  dialogues: [{ character: '外部智能体创建的角色', line: '老李：别动。' }],
+} });
+check('台词行内「某某：」前缀仍被拒绝', dialogueRejected.isError === true);
+
+const characterDeleted = textOf(await client.callTool({ name: 'delete_character', arguments: { projectPath: projectDir, characterId: 1, confirm: true } }));
+check('delete_character 级联清理状态并解除分镜绑定', characterDeleted.statesRemoved === 1 && characterDeleted.unboundScenes === 1);
+const afterStates = JSON.parse(readFileSync(join(projectDir, 'data', 'character_states.json'), 'utf8'));
+check('character_states.json 已清空', afterStates.items?.length === 0);
+const afterChars = JSON.parse(readFileSync(join(projectDir, 'data', 'characters.json'), 'utf8'));
+check('characters.json 已清空', afterChars.items?.length === 0);
 
 const resource = await client.readResource({ uri: 'aivs://projects' });
 check('resource aivs://projects 可读', String(resource.contents?.[0]?.text || '').includes('冒烟工程'));

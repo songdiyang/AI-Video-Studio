@@ -13,7 +13,6 @@ import { readDoc, writeDoc } from './localStore';
 import {
   jsonResponse,
   resolvePath,
-  assertProject,
   findById,
   genImageToUrl,
   submitGenJob,
@@ -67,7 +66,7 @@ async function handlePropGenerate(
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadProps(path);
   const prop = findById(doc.props, propId);
-  if (!prop || !assertProject(prop, path)) return jsonResponse({ message: '道具不存在' }, 404);
+  if (!prop) return jsonResponse({ message: '道具不存在' }, 404);
 
   const prompt = buildPropImagePrompt(prop, { multiView });
   if (!prompt) {

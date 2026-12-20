@@ -253,9 +253,17 @@ export interface VoiceConfig {
   seedance_prompt?: string;      // Seedance 1.5 英文音色提示词
 }
 
+/** 用户在状态里自由添加的属性变量：key 为属性名，value 为内容，拼进状态提示词。 */
+export interface StateAttribute {
+  key: string;
+  value: string;
+}
+
 export interface CharacterState {
   id: number;
   character_id: number;
+  /** 工程归属：本地路由靠它定位工程文档，缺省时退回当前活动工程 */
+  project_id?: number | null;
   is_base_model?: boolean;    // 是否为基础白膜状态
   costume_id?: number | null; // 关联的服装ID
   name: string;
@@ -285,6 +293,8 @@ export interface CharacterState {
   time_of_day?: string;      // 时间
   weather?: string;          // 天气
   prompt_extra?: string;     // 自定义补充描述
+  /** 用户自定义属性变量（JSON 数组字符串存储）：如 [{ key: '情绪', value: '紧张' }] */
+  custom_attributes?: StateAttribute[] | string;
   use_reference_images?: boolean; // 是否使用参考图生成
   is_active?: boolean;       // 是否激活
   generation_prompt?: string;
@@ -434,9 +444,11 @@ export async function updateCharacter(id: number, character: Partial<Character>)
   return normalizeCharacterUrls(data.character);
 }
 
-export async function deleteCharacter(id: number): Promise<void> {
+export async function deleteCharacter(id: number, projectId?: number | null): Promise<void> {
   const response = await fetch(`/api/characters/${id}`, {
     method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(projectId ? { project_id: projectId } : {}),
   });
   if (!response.ok) {
     const data = await response.json();
@@ -507,7 +519,7 @@ export async function fetchScenesByProject(projectId: number, scriptId?: number)
     environment: '',
     lighting: '',
     mood: '',
-    image_url: s.cover_image_url ?? s.nine_grid_image_url ?? '',
+    image_url: s.scene_image_url ?? s.cover_image_url ?? s.nine_grid_image_url ?? '',
     tags: '',
     studio_id: s.id,
     studio_name: s.name ?? '',
@@ -929,10 +941,13 @@ export async function updateCharacterState(
  */
 export async function deleteCharacterStateBaseModelImage(
   characterId: number,
-  stateId: number
+  stateId: number,
+  projectId?: number | null
 ): Promise<CharacterState> {
   const response = await fetch(`/api/characters/${characterId}/states/${stateId}/base-model-image`, {
     method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(projectId ? { project_id: projectId } : {}),
   });
   if (!response.ok) {
     const result = await response.json();
@@ -947,10 +962,13 @@ export async function deleteCharacterStateBaseModelImage(
  */
 export async function deleteCharacterState(
   characterId: number,
-  stateId: number
+  stateId: number,
+  projectId?: number | null
 ): Promise<void> {
   const response = await fetch(`/api/characters/${characterId}/states/${stateId}`, {
     method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(projectId ? { project_id: projectId } : {}),
   });
   if (!response.ok) {
     const result = await response.json();
@@ -963,13 +981,15 @@ export async function deleteCharacterState(
  */
 export async function activateCharacterState(
   characterId: number,
-  stateId: number
+  stateId: number,
+  projectId?: number | null
 ): Promise<CharacterState> {
   const response = await fetch(`/api/characters/${characterId}/states/${stateId}/activate`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
-    }
+    },
+    body: JSON.stringify(projectId ? { project_id: projectId } : {}),
   });
   if (!response.ok) {
     const result = await response.json();
@@ -985,14 +1005,15 @@ export async function activateCharacterState(
 export async function duplicateCharacterState(
   characterId: number,
   stateId: number,
-  newName?: string
+  newName?: string,
+  projectId?: number | null
 ): Promise<CharacterState> {
   const response = await fetch(`/api/characters/${characterId}/states/${stateId}/duplicate`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ newName })
+    body: JSON.stringify({ newName, ...(projectId ? { project_id: projectId } : {}) })
   });
   if (!response.ok) {
     const result = await response.json();
@@ -1009,7 +1030,8 @@ export async function duplicateCharacterState(
 export async function generateCharacterStateViews(
   characterId: number,
   stateId: number,
-  params: { imageModel: string; textModel?: string; regenerateOnly?: ('front' | 'side' | 'back')[]; generateMode?: 'design_sheet' | 'three_views' }
+  params: { imageModel: string; textModel?: string; regenerateOnly?: ('front' | 'side' | 'back')[];
+    generateMode?: 'design_sheet' | 'three_views'; project_id?: number | null }
 ): Promise<{ message: string; jobId: string; characterId: number; stateId: number; status: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);

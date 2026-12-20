@@ -1,16 +1,15 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { Input, Textarea, Spinner, Button } from '@heroui/react';
 import {
-  X, Check,
+  X,
   Sparkles,
   Palette, Globe, ImagePlus, Upload
 } from 'lucide-react';
-import { ProjectType, VISUAL_STYLE_BY_CATEGORY, StyleCategory, BodyProportionRatio, BODY_PROPORTION_PRESETS, inferStyleCategory } from '../../types/projectTypes';
+import { ProjectType, VISUAL_STYLE_BY_CATEGORY, StyleCategory, BodyProportionRatio, BODY_PROPORTION_PRESETS } from '../../types/projectTypes';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { useToast } from '../../contexts/ToastContext';
 import { UserStylePreset, fetchMyStyles } from '../../services/projects';
-import UpgradePrompt from '../UpgradePrompt';
 import { usePreview } from '../PreviewProvider';
 
 interface QuickStartWizardProps {
@@ -55,20 +54,12 @@ const QuickStartWizard: React.FC<QuickStartWizardProps> = ({ isOpen, onClose, on
   // UI 状态
   const [aiSuggesting, setAiSuggesting] = useState(false);
   const [coverGenerating, setCoverGenerating] = useState(false);
-  const [coverUploading, setCoverUploading] = useState(false);
+  const [coverUploading] = useState(false);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
   // 创建状态
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-
-  // 升级提示
-  const [showUpgrade, setShowUpgrade] = useState(false);
-  const [upgradeData, setUpgradeData] = useState<{
-    currentPlan: { name: string; displayName: string; level: number };
-    currentUsage: { current: number; max: number };
-    nextPlan?: { name: string; displayName: string; maxProjects: number | string; price?: any };
-  } | null>(null);
 
   // 我的风格
   const [myStyles, setMyStyles] = useState<UserStylePreset[]>([]);
@@ -288,14 +279,7 @@ const QuickStartWizard: React.FC<QuickStartWizardProps> = ({ isOpen, onClose, on
   };
 
   const handleCreateError = (errData: any) => {
-    if (errData.code === 'PROJECT_LIMIT_REACHED' && errData.data) {
-      const { currentCount, maxCount, planName, planDisplayName, planLevel, upgrade } = errData.data;
-      setUpgradeData({
-        currentPlan: { name: planName, displayName: planDisplayName, level: planLevel },
-        currentUsage: { current: currentCount, max: maxCount },
-        nextPlan: upgrade?.available ? upgrade.nextPlan : undefined
-      });
-      setShowUpgrade(true);
+    if (errData.code === 'PROJECT_LIMIT_REACHED') {
       onClose();
     } else {
       setCreateError(errData.message || '创建项目失败');

@@ -23,7 +23,6 @@ const AssetSceneRelations: React.FC<AssetSceneRelationsProps> = ({
   scenes,
   assetType,
   assetName,
-  assetId,
   onSelectScene,
 }) => {
   // 根据资产类型和名称，筛选出关联的分镜

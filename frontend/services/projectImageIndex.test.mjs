@@ -20,7 +20,16 @@ const { buildProjectImageIndex, resolveImageTargets } = await import('data:text/
 
 const sources = {
   characters: [{ name: '阿明', image_url: 'img/a.png' }],
-  studios: [{ name: '雨巷', cover_image_url: 'img/s.png', nine_grid_image_url: 'img/s9.png' }],
+  studios: [{
+    name: '雨巷',
+    cover_image_url: 'img/s.png',
+    nine_grid_image_url: 'img/s9.png',
+    scene_image_url: 'img/s9_tile5.png',
+    environment_images: [
+      { id: 3, name: '雨夜街巷', image_url: 'img/env3.png' },
+      { id: 4, name: '未出图环境' },
+    ],
+  }],
   locations: [{ name: '巷口', image_url: 'img/l.png' }],
   props: [{ name: '雨伞', image_url: 'img/p.png' }],
   scenes: [
@@ -35,10 +44,21 @@ test('索引：按资产类型生成语义 label', () => {
   assert.ok(labels.includes('角色「阿明」主图'));
   assert.ok(labels.includes('场景「雨巷」封面'));
   assert.ok(labels.includes('场景「雨巷」九宫格'));
+  assert.ok(labels.includes('场景「雨巷」已选场景图'));
+  assert.ok(labels.includes('场景「雨巷」环境「雨夜街巷」正面照'));
   assert.ok(labels.includes('地点「巷口」图'));
   assert.ok(labels.includes('道具「雨伞」图'));
   assert.ok(labels.includes('分镜#2 尾帧'));
-  assert.equal(index.length, 8);
+  assert.equal(index.length, 10);
+});
+
+test('场景候选：九宫格/已选场景图/环境正面照均可被 view_image 定位', () => {
+  const hit = resolveImageTargets({ scope: 'studios', keyword: '雨巷', max: 6 }, { index, scenes: sources.scenes, currentFrameId: null });
+  const urls = hit.map((h) => h.url);
+  assert.ok(urls.includes('img/s9.png'));
+  assert.ok(urls.includes('img/s9_tile5.png'));
+  assert.ok(urls.includes('img/env3.png'));
+  assert.ok(hit.every((h) => /雨巷/.test(h.label)));
 });
 
 test('sceneId 只匹配分镜（不与资产 id 歧义）', () => {

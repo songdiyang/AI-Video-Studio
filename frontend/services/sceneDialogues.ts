@@ -43,6 +43,18 @@ const SPEAKER_PREFIX_RE = /(^|[\s。！？；，、”""])\s*([\u4e00-\u9fa5A-Za
 /** 行首残留的说话人前缀（用于兜底清理，与 SPEAKER_PREFIX_RE 同口径） */
 const SPEAKER_LEADING_RE = /^[\u4e00-\u9fa5A-Za-z0-9·_]{1,6}(?:[（(][^）)\n]{0,12}[)）])?\s*[:：]\s*/;
 
+/**
+ * 行内出现的「名字：」前缀（与拆分同一口径：句首或句读之后、名字不超过 6 字）。
+ * 编辑器的校验提示必须复用它——另写一条宽松正则会把「他转身告诉我：别动」这类正文冒号误报成说话人。
+ */
+export function findSpeakerPrefixes(text: string): string[] {
+  const out: string[] = [];
+  const re = new RegExp(SPEAKER_PREFIX_RE.source, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(String(text || '')))) out.push(m[2] || '');
+  return out;
+}
+
 /** 去掉名字上的括号修饰：「老李（低声）」→「老李」 */
 function stripSpeakerParenthetical(name: unknown): string {
   return String(name ?? '').replace(/[（(][^）)]*[)）]/g, '').trim();
@@ -206,4 +218,86 @@ export function enforceSceneDialogues(raw: any, appearance: Map<string, string>)
     raw.video_prompt = stripped;
   }
   return check;
+}
+
+/**
+ * 分镜镜头时长估算（纯函数）。
+ *
+ * 按「台词/旁白字数 + 表演留白 + 动作/运镜加时」估算一个镜头的最佳时长：
+ *  - 中文口播约 4-5 字/秒，取 4.5 保守值；多句之间加短停顿；
+ *  - 台词前后留出开口/收尾缓冲，避免话没说完就切镜；
+ *  - 有动作或运镜再加时；无台词镜头按画面信息量给 3-5 秒。
+ *
+ * 拆分落库时用默认范围（2-10s）计算；出视频时再按所选视频模型的能力范围复算并钳制，
+ * 保证台词/动作完整的镜头不会被固定 3-4 秒截断。
+ */
+
+export interface ShotTimingContent {
+  dialogues?: Array<{ line?: string } | string> | null;
+  dialogue?: string | null;
+  voiceover?: string | null;
+  description?: string | null;
+  hasAction?: boolean | null;
+  cameraMovement?: string | null;
+}
+
+export interface ShotTimingBounds {
+  min?: number;
+  max?: number;
+}
+
+/** 中文口播语速（字/秒），取偏保守值，宁长勿短 */
+const CHARS_PER_SEC = 4.5;
+/** 多句台词之间的停顿 */
+const LINE_PAUSE_SEC = 0.3;
+/** 开口前与收尾的表演缓冲 */
+const SPEECH_PAD_SEC = 1.2;
+/** 动作/运镜加时 */
+const ACTION_PAD_SEC = 1.2;
+const DEFAULT_MIN = 2;
+const DEFAULT_MAX = 10;
+
+/** 去掉台词前的说话人前缀与语气括号，只按真实口播字数计时 */
+function stripSpeakerPrefix(line: string): string {
+  return line
+    .replace(/^\s*[^\s：:（）()]{1,12}[：:]\s*/, '')
+    .replace(/^[（(][^）)]*[）)]\s*/, '');
+}
+
+function collectSpeechLines(content: ShotTimingContent): string[] {
+  const lines: string[] = [];
+  for (const d of (content.dialogues || [])) {
+    const text = typeof d === 'string' ? d : String(d?.line || '');
+    const cleaned = stripSpeakerPrefix(text).trim();
+    if (cleaned) lines.push(cleaned);
+  }
+  const legacy = stripSpeakerPrefix(String(content.dialogue || '')).trim();
+  if (legacy) lines.push(legacy);
+  const voiceover = String(content.voiceover || '').trim();
+  if (voiceover) lines.push(voiceover);
+  return lines;
+}
+
+/**
+ * 估算镜头时长（秒，整数），结果钳制在 [min, max]。
+ * 默认 2-10 秒；出视频时传入模型能力范围即可得到该模型可用的时长。
+ */
+export function estimateShotDuration(content: ShotTimingContent, bounds: ShotTimingBounds = {}): number {
+  const min = Math.max(1, Math.round(bounds.min ?? DEFAULT_MIN));
+  const max = Math.max(min, Math.round(bounds.max ?? DEFAULT_MAX));
+
+  const lines = collectSpeechLines(content);
+  const speechChars = lines.reduce((n, l) => n + l.replace(/\s+/g, '').length, 0);
+  const descChars = String(content.description || '').replace(/\s+/g, '').length;
+  const hasAction = !!content.hasAction || String(content.cameraMovement || '').trim().length > 0;
+
+  let seconds: number;
+  if (speechChars > 0) {
+    const speech = speechChars / CHARS_PER_SEC + Math.max(0, lines.length - 1) * LINE_PAUSE_SEC;
+    seconds = speech + SPEECH_PAD_SEC + (hasAction ? ACTION_PAD_SEC : 0);
+  } else {
+    // 无台词：基础 3 秒 + 画面信息量加成（最多 +2 秒），动作/运镜再加时
+    seconds = 3 + Math.min(2, descChars / 50) + (hasAction ? ACTION_PAD_SEC : 0);
+  }
+  return Math.min(max, Math.max(min, Math.round(seconds)));
 }

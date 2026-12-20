@@ -64,6 +64,23 @@ async function openAIPanel(page: Page) {
   await expect(page.getByPlaceholder(/规划与创作/)).toBeVisible();
 }
 
+/** 浏览器模式的工程文档副本（local_project_data:<path>:<file>，300ms 防抖落盘）。
+ *  nanostory_last_project_id 是项目路径的 djb2 哈希（见 projects.localProjectId），
+ *  与 local_projects 注册表里的时间戳 id 不是同一域，需按哈希反查路径。 */
+async function readPersistedSessionsDoc(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const pid = Number(localStorage.getItem('nanostory_last_project_id'));
+    const hashId = (path: string) => {
+      let h = 5381;
+      for (let i = 0; i < path.length; i++) h = ((h << 5) + h + path.charCodeAt(i)) >>> 0;
+      return 2_000_000_000 + (h % 1_000_000_000);
+    };
+    const metas = JSON.parse(localStorage.getItem('local_projects') || '[]');
+    const meta = metas.find((m: any) => hashId(m.path) === pid);
+    return meta ? (localStorage.getItem(`local_project_data:${meta.path}:ai_sessions.json`) || '') : '';
+  });
+}
+
 test('冒烟1：新建工程 → 工作台渲染且工程落盘', async ({ page }, testInfo) => {
   await seedInit(page);
   await createProject(page, 'E2E 冒烟工程');
@@ -145,7 +162,18 @@ test('冒烟5：重开工程对话持久化 + 循环中断如实告知与续跑�
   await page.getByPlaceholder(/规划与创作/).press('Enter');
   await expect(page.locator('body')).toContainText('E2E 离线假模型', { timeout: 20_000 });
 
-  // 模拟「应用退出时多步任务仍在进行」：写入 running checkpoint 后重载
+  // 模拟「应用退出时多步任务仍在进行」：写入 running checkpoint 后重载。
+  // 本地工程文档是 300ms 防抖落盘，直接重载会丢待写数据、重开后水合不到会话；
+  // 先等会话真正写入 localStorage 的工程文档副本，保证重开场景成立。
+  await expect.poll(async () => {
+    const raw = await readPersistedSessionsDoc(page);
+    if (!raw) return 0;
+    try {
+      return (JSON.parse(raw).sessions || []).length;
+    } catch {
+      return 0;
+    }
+  }, { timeout: 20_000 }).toBeGreaterThan(0);
   const seeded = await page.evaluate(() => {
     const pid = localStorage.getItem('nanostory_last_project_id');
     const sid = localStorage.getItem(`ai_active_session_${pid}`);
@@ -174,6 +202,8 @@ test('冒烟5：重开工程对话持久化 + 循环中断如实告知与续跑�
   await expect(page.locator('body')).toContainText(/上次的多步任务在第 \d+ 轮规划时中断/);
   await expect(page.locator('body')).toContainText('尚未完成');
   await expect(page.getByRole('button', { name: '继续未完成任务' })).toBeVisible();
+  // 告知归档同样走防抖落盘：等它写入工程文档副本后再重开，才能验证「只告知一次」
+  await expect.poll(async () => (await readPersistedSessionsDoc(page)).includes('上次的多步任务在第'), { timeout: 20_000 }).toBe(true);
   // 告知只出现一次：再重开一次，通知不重复（行为断言，不依赖内部标记时序）
   await page.reload();
   await openAIPanel(page);
@@ -183,5 +213,16 @@ test('冒烟5：重开工程对话持久化 + 循环中断如实告知与续跑�
     return (t.match(/上次的多步任务在第/g) || []).length;
   });
   expect(noticeCount).toBe(1);
+  // 回归：重开后发起新指令（agent 循环会以 running 落盘检查点）不得再注入中断告知
+  await page.getByPlaceholder(/规划与创作/).fill('你好，请介绍一下你自己');
+  await page.getByPlaceholder(/规划与创作/).press('Enter');
+  await expect
+    .poll(async () => (await page.locator('body').innerText()).split('E2E 离线假模型').length - 1, { timeout: 20_000 })
+    .toBeGreaterThan(1);
+  const noticeCountAfterRun = await page.evaluate(() => {
+    const t = document.body.innerText;
+    return (t.match(/上次的多步任务在第/g) || []).length;
+  });
+  expect(noticeCountAfterRun).toBe(1);
   await page.screenshot({ path: testInfo.outputPath('e2e-05-reopen-interruption.png') });
 });

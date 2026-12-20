@@ -251,6 +251,27 @@ test('后台任务 jobId：据实回报已启动，不虚构数量', async () =>
   assert.match(obs.content, /不要虚构/);
 });
 
+test('挂载到任务结束：提供等待端口时先等终态，不提前回报「已启动」', async () => {
+  const waited = [];
+  const { ports, calls } = makePorts({
+    plans: [
+      { reply: '出图', suggestions: [{ action: 'generate_frame', label: '生成图片' }] },
+      { reply: '已完成', suggestions: [] },
+    ],
+    execute: () => ({ jobId: 42 }),
+  });
+  ports.waitForLongTasks = async (jobIds, onProgress) => {
+    waited.push(...jobIds);
+    onProgress('#42 50%');
+    return '后台任务已结束（系统核验）：\n- [42] 已完成 100%';
+  };
+  await runAgentLoop(baseInput(), ports);
+  assert.deepEqual(waited, ['42']);
+  const obs = calls.plan[1].messages.find((m) => m.content.includes('【执行结果】'));
+  assert.match(obs.content, /后台任务已结束/);
+  assert.doesNotMatch(obs.content, /已在后台启动/);
+});
+
 test('图片全循环预算 6 张：超出部分如实说明未发送', async () => {
   const eight = Array.from({ length: 8 }, (_, i) => ({ label: `图${i}`, url: `media/${i}.png` }));
   const { ports, calls } = makePorts({
@@ -294,6 +315,22 @@ test('generate_script：行为卡片接管，scriptGenerationHandled 置位', as
   const result = await runAgentLoop(baseInput(), ports);
   assert.equal(calls.scriptStarts, 1);
   assert.equal(result.scriptGenerationHandled, true);
+});
+
+test('中断：shouldAbort 为真时不再执行后续动作并立即收敛', async () => {
+  let aborted = false;
+  const { ports, calls } = makePorts({
+    plans: [
+      { reply: '执行动作', suggestions: [{ action: 'read_script', label: '读剧本' }, { action: 'read_storyboards', label: '读分镜' }] },
+      { reply: '不应再规划', suggestions: [] },
+    ],
+  });
+  ports.shouldAbort = () => aborted;
+  const realExecute = ports.execute;
+  ports.execute = async (...args) => { aborted = true; return realExecute(...args); };
+  const result = await runAgentLoop(baseInput(), ports);
+  assert.equal(calls.execute.length, 1, '中断后不得继续执行后续动作');
+  assert.equal(result.state.status, 'interrupted');
 });
 
 test('规划失败抛出：交由面板回退普通聊天', async () => {

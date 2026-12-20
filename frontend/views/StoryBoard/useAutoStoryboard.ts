@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useStoryboardGeneration, GenerationProgress } from './hooks/useStoryboardGeneration';
+import { useStoryboardGeneration } from './hooks/useStoryboardGeneration';
 import { StoryboardScene } from './useSceneManager';
 import { GenerateMode } from './AutoStoryboardModal';
 import { toErrorMessage } from '../../utils/errorMessage';
@@ -28,7 +28,6 @@ export function useAutoStoryboard({
   isActive,
   hasExistingScenes,
   textModel,
-  onScenesGenerated,
   onError,
   loadStoryboards,
   onSplitCompleted,

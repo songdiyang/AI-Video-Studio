@@ -9,8 +9,8 @@
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Clapperboard, MessageSquare, Globe, Link2, Link2Off, Plus, Search, CheckCircle2, X, Pencil, Trash2, ChevronDown, ChevronRight, Upload, Brain } from 'lucide-react';
-import { fetchScriptLibrary, deleteScript, uploadScriptFile, type ScriptLibraryItem } from '../../services/scripts';
+import { FileText, Clapperboard, MessageSquare, Globe, Link2, Plus, Search, CheckCircle2, X, Trash2, Pencil, ChevronDown, ChevronRight, Upload, Brain } from 'lucide-react';
+import { fetchScriptLibrary, deleteScript, uploadScriptFile, updateScriptMeta, type ScriptLibraryItem } from '../../services/scripts';
 import { useToast } from '../../contexts/ToastContext';
 import { useAIAssistantUI } from '../../contexts/AIAssistantContext';
 import { useStoryboardBridgeSafe } from '../../contexts/StoryboardBridgeContext';
@@ -62,9 +62,10 @@ interface ScriptListProps {
   projectId?: number | null;
   onSelectScript?: (script: { id: number; episode_number: number; title: string }) => void;
   onDeleteScript?: (scriptId: number, episodeNumber: number) => void;
+  onEditScript?: (script: { id: number; episode_number: number; title: string }) => void;
 }
 
-const ScriptList: React.FC<ScriptListProps> = ({ scripts, scriptId, projectId, onSelectScript, onDeleteScript }) => {
+const ScriptList: React.FC<ScriptListProps> = ({ scripts, scriptId, onSelectScript, onDeleteScript, onEditScript }) => {
   const { showToast } = useToast();
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
@@ -138,6 +139,17 @@ const ScriptList: React.FC<ScriptListProps> = ({ scripts, scriptId, projectId, o
                 </div>
               </div>
 
+              {/* 编辑名称/集数（同一集可有多个剧本） */}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditScript?.(script);
+                }}
+                className="absolute top-1.5 right-7 p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent)] transition-all"
+                title="编辑剧本名称与集数"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
               {/* 删除按钮 */}
               <button
                 onClick={(e) => {
@@ -287,7 +299,7 @@ const TYPE_CONFIG = {
 const OutlineNodeView: React.FC<OutlineNodeViewProps> = ({ node, depth }) => {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = node.children && node.children.length > 0;
-  const config = TYPE_CONFIG[node.type];
+  const config = TYPE_CONFIG[node.type] || { icon: MessageSquare, color: 'text-(--text-muted)', bg: 'bg-(--bg-input)' };
   const Icon = config.icon;
 
   return (
@@ -340,151 +352,6 @@ const OutlineNodeView: React.FC<OutlineNodeViewProps> = ({ node, depth }) => {
           </p>
         </div>
       )}
-    </div>
-  );
-};
-
-// ==================== Markdown 剧本渲染 ====================
-
-type MdLine =
-  | { kind: 'scene'; text: string }
-  | { kind: 'divider' }
-  | { kind: 'dialogue'; character: string; modifier?: string; content: string }
-  | { kind: 'action'; text: string }
-  | { kind: 'stage'; text: string }
-  | { kind: 'narration'; text: string };
-
-/** 粗略检测文本是否含常见 Markdown 标记（本项目 AI 生成的剧本模板） */
-function isMarkdownScript(text: string): boolean {
-  return /^##+\s+/m.test(text) || /\*\*[^*\n]+\*\*/.test(text) || /^-{3,}\s*$/m.test(text);
-}
-
-/** 逐行解析 Markdown 剧本，产出结构化的行数组 */
-function parseMarkdownScript(text: string): MdLine[] {
-  const lines = text.split('\n');
-  const out: MdLine[] = [];
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    // 场景标题：## xxx / ### xxx
-    if (/^#{2,}\s+/.test(line)) {
-      out.push({ kind: 'scene', text: line.replace(/^#+\s+/, '') });
-      continue;
-    }
-    // 分割线：--- 或 ———
-    if (/^-{3,}$/.test(line) || /^\u2014{2,}$/.test(line) || /^\*{3,}$/.test(line)) {
-      out.push({ kind: 'divider' });
-      continue;
-    }
-    // 对白：**角色（修饰）**：“内容”
-    const dialogMatch = line.match(/^\*\*([^*\(\uFF08]+?)(?:[\(\uFF08]([^)\uFF09]+)[\)\uFF09])?\*\*\s*[\uFF1A:]\s*["\u201C\u2018\u300C]?(.+?)["\u201D\u2019\u300D]?$/);
-    if (dialogMatch) {
-      out.push({
-        kind: 'dialogue',
-        character: dialogMatch[1].trim(),
-        modifier: dialogMatch[2]?.trim() || undefined,
-        content: dialogMatch[3].trim(),
-      });
-      continue;
-    }
-    // 动作描写：*整段斜体*
-    if (/^\*[^*]+\*$/.test(line)) {
-      out.push({ kind: 'action', text: line.slice(1, -1).trim() });
-      continue;
-    }
-    // 舞台提示：（...） 或 (...)
-    if (/^[\(\uFF08].+[\)\uFF09]$/.test(line)) {
-      out.push({ kind: 'stage', text: line.slice(1, -1).trim() });
-      continue;
-    }
-    out.push({ kind: 'narration', text: line });
-  }
-  return out;
-}
-
-/** 渲染加粗标记：`**xxx**` 内联高亮 */
-function renderInline(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((p, i) => {
-    if (/^\*\*[^*]+\*\*$/.test(p)) {
-      return (
-        <strong key={i} className="text-[var(--text-primary)] font-semibold">{p.slice(2, -2)}</strong>
-      );
-    }
-    return <React.Fragment key={i}>{p}</React.Fragment>;
-  });
-}
-
-const MarkdownOutlineView: React.FC<{ lines: MdLine[] }> = ({ lines }) => {
-  return (
-    <div className="space-y-1">
-      {lines.map((l, i) => {
-        switch (l.kind) {
-          case 'scene':
-            return (
-              <div
-                key={i}
-                className="flex items-start gap-1.5 mt-3 first:mt-0 px-1.5 py-1 rounded bg-cyan-500/5 border-l-2 border-cyan-400/60"
-              >
-                <Clapperboard className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
-                <span className="text-[13px] font-semibold text-[var(--text-primary)] leading-snug break-words">
-                  {l.text}
-                </span>
-              </div>
-            );
-          case 'divider':
-            return (
-              <div key={i} className="my-2 border-t border-dashed border-[var(--border-color)]/60" />
-            );
-          case 'dialogue':
-            return (
-              <div key={i} className="pl-2 py-0.5">
-                <div className="flex items-baseline gap-1.5">
-                  <MessageSquare className="w-3 h-3 text-purple-400 shrink-0 translate-y-0.5" />
-                  <span className="text-[11px] font-semibold text-purple-300 break-words">
-                    {l.character}
-                  </span>
-                  {l.modifier && (
-                    <span className="text-[10px] text-[var(--text-muted)] italic break-words">
-                       · {l.modifier}
-                    </span>
-                  )}
-                </div>
-                <div className="pl-4 mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words">
-                  “{l.content}”
-                </div>
-              </div>
-            );
-          case 'action':
-            return (
-              <div
-                key={i}
-                className="pl-2 text-[11px] italic leading-relaxed text-amber-300/85 whitespace-pre-wrap break-words"
-              >
-                {renderInline(l.text)}
-              </div>
-            );
-          case 'stage':
-            return (
-              <div
-                key={i}
-                className="pl-2 text-[11px] italic leading-relaxed text-[var(--text-muted)] whitespace-pre-wrap break-words"
-              >
-                （{l.text}）
-              </div>
-            );
-          case 'narration':
-          default:
-            return (
-              <div
-                key={i}
-                className="pl-2 text-[11px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words"
-              >
-                {renderInline(l.text)}
-              </div>
-            );
-        }
-      })}
     </div>
   );
 };
@@ -832,24 +699,22 @@ const ScriptUploadDialog: React.FC<ScriptUploadDialogProps> = ({ projectId, defa
 // ==================== 主组件 ====================
 
 const ScriptOutlinePanel: React.FC<ScriptOutlinePanelProps> = ({
-  scriptContent,
-  scriptTitle,
   isLoading,
   projectId,
-  episodeNumber,
   scriptId,
   scripts = [],
   onSelectScript,
-  canPick,
-  isBoundViaEpisode,
   onPickScript,
 }) => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  // 剧本元信息编辑（名称 + 所属集数；同一集可存在多个剧本）
+  const [editing, setEditing] = useState<{ id: number; title: string; episode: number } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const { showToast } = useToast();
   // 上传入口以加号形式 portal 到侧栏「大纲」标题行右侧操作插槽（与资源面板工具栏同一机制）
   const bridge = useStoryboardBridgeSafe();
   const headerSlot = bridge?.sectionHeaderSlots['outline'] ?? null;
-  const allowPick = !!canPick && !!onPickScript;
   const allowCreate = true;
   // 默认下一集：取现有剧本最大集数 + 1，没有则默认 1
   const nextEpisode = scripts.length > 0 ? Math.max(...scripts.map(s => s.episode_number)) + 1 : 1;
@@ -864,6 +729,28 @@ const ScriptOutlinePanel: React.FC<ScriptOutlinePanelProps> = ({
       </div>
     );
   }
+
+  const saveEdit = async () => {
+    if (!editing || savingEdit) return;
+    const title = editing.title.trim();
+    if (!title) { showToast('剧本名称不能为空', 'warning'); return; }
+    const episode = Number(editing.episode);
+    if (!Number.isInteger(episode) || episode < 1) { showToast('集数必须是正整数', 'warning'); return; }
+    setSavingEdit(true);
+    try {
+      await updateScriptMeta(editing.id, { title, episodeNumber: episode });
+      showToast('剧本信息已更新', 'success');
+      // 带 scriptId：同集多剧本时也能精确选中刚编辑的这本
+      window.dispatchEvent(new CustomEvent('reload-scripts', {
+        detail: { projectId, scriptId: editing.id },
+      }));
+      setEditing(null);
+    } catch (err) {
+      showToast(toErrorMessage(err) || '保存剧本信息失败', 'error');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const uploadButton = (
     <button
@@ -884,6 +771,7 @@ const ScriptOutlinePanel: React.FC<ScriptOutlinePanelProps> = ({
         scriptId={scriptId} 
         projectId={projectId}
         onSelectScript={onSelectScript}
+        onEditScript={(script) => setEditing({ id: script.id, title: script.title || '', episode: script.episode_number || 1 })}
         onDeleteScript={(_id, episodeNumber) => {
           // 删除后重新加载剧本列表
           window.dispatchEvent(new CustomEvent('reload-scripts', {
@@ -909,6 +797,59 @@ const ScriptOutlinePanel: React.FC<ScriptOutlinePanelProps> = ({
           defaultEpisode={nextEpisode}
           onClose={() => setUploadOpen(false)}
         />
+      )}
+
+      {editing && createPortal(
+        <div
+          className="fixed inset-0 z-[80] bg-black/50 flex items-center justify-center"
+          onClick={() => { if (!savingEdit) setEditing(null); }}
+        >
+          <div
+            className="w-80 rounded-xl border border-[var(--border-color)] bg-[var(--bg-app)] p-4 space-y-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-sm font-medium text-[var(--text-primary)]">编辑剧本</div>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-[var(--text-muted)]">剧本名称</span>
+              <input
+                value={editing.title}
+                onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                placeholder="剧本名称"
+                className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-[var(--text-muted)]">所属集数（同一集允许多个剧本）</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={editing.episode}
+                onChange={(e) => setEditing({ ...editing, episode: Number(e.target.value) })}
+                className="w-full px-2 py-1.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                disabled={savingEdit}
+                className="px-3 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => { void saveEdit(); }}
+                disabled={savingEdit}
+                className="px-3 py-1.5 rounded-md text-xs font-medium text-white bg-[var(--accent)] hover:opacity-90 disabled:opacity-50"
+              >
+                {savingEdit ? '保存中…' : '保存'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
 
       {pickerOpen && (

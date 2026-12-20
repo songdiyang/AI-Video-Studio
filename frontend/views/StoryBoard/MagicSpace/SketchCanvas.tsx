@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect, useImperativeHandle, forwardRef, useCallback } from 'react';
-import { RotateCcw, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import '@excalidraw/excalidraw/index.css';
 
 // Excalidraw 体积较大：用共享缓存的 import promise 加载，既能懒渲染，也支持提前预热。
@@ -81,7 +81,6 @@ const SketchCanvas = forwardRef<SketchCanvasHandle, SketchCanvasProps>(({
       try {
         const elements = initialData.elements || [];
         const appState = initialData.appState || {};
-        const files = initialData.files || {};
         
         excalidrawRef.current.updateScene({
           elements,

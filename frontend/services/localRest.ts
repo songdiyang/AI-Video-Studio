@@ -30,8 +30,6 @@ export interface RestDoc {
   items: any[];
 }
 
-const EMPTY_DOC: RestDoc = { nextId: 1, items: [] };
-
 // ==================== 域配置 ====================
 
 interface RestDomain {

@@ -1,12 +1,11 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Button, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure, Tooltip, Switch, Progress } from '@heroui/react';
-import { Image as ImageIcon, Trash2, Eye, HelpCircle, Power, Upload } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Button, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure, Tooltip, Progress } from '@heroui/react';
+import { Image as ImageIcon, Trash2, Eye, HelpCircle, Upload } from 'lucide-react';
 import {
   AssetReferenceImage,
   AssetReferenceType,
   fetchReferenceImages,
   deleteReferenceImage,
-  updateReferenceImage,
   uploadFileToMinIO
 } from '../../../services/assets';
 import { useToast } from '../../../contexts/ToastContext';
@@ -16,12 +15,6 @@ interface ReferenceImageManagerProps {
   assetType: AssetReferenceType;
   assetId: number;
   disabled?: boolean;
-  /** 是否显示全局启用/禁用开关（仅角色级别） */
-  showGlobalToggle?: boolean;
-  /** 全局启用状态 */
-  globalEnabled?: boolean;
-  /** 全局启用状态变更回调 */
-  onGlobalEnabledChange?: (enabled: boolean) => void;
 }
 
 /**
@@ -29,15 +22,12 @@ interface ReferenceImageManagerProps {
  * - 道具：上传一张道具设定图
  * - 角色：上传一张角色设定图作为白膜三视图生成参考
  * - 不再区分正/侧/背三视图，也不再提供其他参考图
- * - 后端按 is_enabled=1 聚合所有参考图作为参考，单张即可生效
+ * - 已上传的参考图自动参与生成，删除后回退到提示词生成
  */
 const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
   assetType,
   assetId,
-  disabled = false,
-  showGlobalToggle = false,
-  globalEnabled = true,
-  onGlobalEnabledChange
+  disabled = false
 }) => {
   // 根据资产类型获取显示名称
   const getAssetLabel = () => {
@@ -58,12 +48,7 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
   const { showToast } = useToast();
   const { isOpen: isPreviewOpen, onOpen: onPreviewOpen, onOpenChange: onPreviewOpenChange } = useDisclosure();
 
-  // 当前设定图：取第一张启用的参考图（不区分视角）
-  const sheetImage = useMemo<AssetReferenceImage | undefined>(() => {
-    const enabled = images.filter(img => img.is_enabled !== false);
-    if (enabled.length > 0) return enabled[0];
-    return images[0];
-  }, [images]);
+  const sheetImage = images[0];
 
   const loadImages = useCallback(async () => {
     if (!assetId) return;
@@ -138,17 +123,6 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
     }
   };
 
-  const handleToggleEnabled = async () => {
-    if (!sheetImage) return;
-    try {
-      await updateReferenceImage(sheetImage.id, { is_enabled: !sheetImage.is_enabled });
-      await loadImages();
-      showToast(sheetImage.is_enabled ? '参考图已禁用' : '参考图已启用', 'success');
-    } catch (error) {
-      showToast(toErrorMessage(error) || '操作失败', 'error');
-    }
-  };
-
   if (!assetId) {
     return (
       <div className="text-center py-4 text-slate-500 text-sm">
@@ -157,8 +131,6 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
     );
   }
 
-  const enabled = sheetImage?.is_enabled !== false;
-
   const cardStyle: React.CSSProperties = {
     background: 'var(--bg-card)',
     borderColor: 'var(--border-color)',
@@ -166,54 +138,16 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 全局启用开关 */}
-      {showGlobalToggle && (
-        <div
-          className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border"
-          style={cardStyle}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Power
-              className="w-3.5 h-3.5 shrink-0"
-              style={{ color: globalEnabled ? 'var(--success)' : 'var(--text-muted)' }}
-            />
-            <span className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-              使用参考图生成白膜三视图
-            </span>
-            <Tooltip
-              content={`开启后，AI生成白膜三视图时会参考上传的${assetType === 'prop' ? '道具' : '角色'}设定图。关闭则仅基于${assetType === 'prop' ? '道具' : '角色'}描述生成白膜。其他状态（如服装变体）的生成不受此开关影响，它们始终以白膜三视图为参考基准。`}
-              placement="right"
-            >
-              <HelpCircle className="w-3.5 h-3.5 shrink-0 cursor-help" style={{ color: 'var(--text-muted)' }} />
-            </Tooltip>
-          </div>
-          <Switch
-            size="sm"
-            isSelected={globalEnabled}
-            onValueChange={onGlobalEnabledChange}
-            isDisabled={disabled}
-          />
-        </div>
-      )}
-
       {/* 设定图区域 */}
       <div>
         <div className="flex items-center gap-1.5 mb-2 min-w-0">
           <h4 className="text-xs font-medium shrink-0" style={{ color: 'var(--text-secondary)' }}>{assetLabel}</h4>
           <Tooltip
-            content={`上传一张${assetType === 'prop' ? '道具' : '角色'}设定图，仅用于${assetType === 'prop' ? '道具' : '白膜三视图'}生成时作为参考。`}
+            content={`上传后自动作为${assetType === 'prop' ? '道具' : assetType === 'character_state' ? '当前状态三视图' : '白膜三视图'}生成参考；删除后按提示词生成。`}
             placement="right"
           >
             <HelpCircle className="w-3.5 h-3.5 shrink-0 cursor-help" style={{ color: 'var(--text-muted)' }} />
           </Tooltip>
-          {globalEnabled === false && (
-            <span
-              className="text-[10px] px-1.5 py-0.5 rounded shrink-0"
-              style={{ color: '#d49a36', background: 'rgba(212, 154, 54, 0.12)' }}
-            >
-              参考图功能已关闭
-            </span>
-          )}
         </div>
 
         <input
@@ -246,6 +180,20 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
                   className="w-full h-full object-cover object-top cursor-pointer"
                   onClick={onPreviewOpen}
                 />
+                {!disabled && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDelete();
+                    }}
+                    className="absolute top-2 right-2 z-10 p-2 bg-red-500/80 rounded-lg hover:bg-red-500 transition-colors shadow-lg"
+                    title="删除"
+                    aria-label="删除设定图"
+                  >
+                    <Trash2 className="w-4 h-4 text-white" />
+                  </button>
+                )}
                 {!disabled && isHovering && (
                   <div className="absolute inset-0 bg-black/50 flex items-center justify-center gap-2">
                     <button
@@ -269,38 +217,6 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
                     >
                       <Upload className="w-4 h-4 text-white" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleEnabled();
-                      }}
-                      className={`p-2 rounded-lg transition-colors ${
-                        enabled
-                          ? 'bg-green-500/80 hover:bg-green-500'
-                          : 'bg-slate-500/80 hover:bg-slate-500'
-                      }`}
-                      title={enabled ? '禁用' : '启用'}
-                      aria-label={enabled ? '禁用参考图' : '启用参考图'}
-                    >
-                      <Power className="w-4 h-4 text-white" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDelete}
-                      className="p-2 bg-red-500/80 rounded-lg hover:bg-red-500 transition-colors"
-                      title="删除"
-                      aria-label="删除设定图"
-                    >
-                      <Trash2 className="w-4 h-4 text-white" />
-                    </button>
-                  </div>
-                )}
-                {!enabled && (
-                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none">
-                    <span className="text-white text-xs font-medium px-2 py-1 bg-black/60 rounded">
-                      已禁用
-                    </span>
                   </div>
                 )}
               </>

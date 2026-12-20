@@ -1,13 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Button, Tooltip } from '@heroui/react';
-import { Plus, Video, Film, Image, Trash2, Play } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { Tooltip } from '@heroui/react';
+import { Plus, Video, Film, Image, Trash2, Play, Loader2 } from 'lucide-react';
+import { motion } from 'framer-motion';
 import SceneCard from './SceneCard';
 import { StoryboardScene } from './useSceneManager';
 import { TaskState } from '../../hooks/useTaskRunner';
 import type { StoryboardValidationIssue } from './utils/validateStoryboardContent';
 import { useImagePreloader, useScrollIndex } from './hooks/useImagePreloader';
 import EpisodeSelector from './EpisodeSelector';
+import { useToast } from '../../contexts/ToastContext';
+import { exportStoryboardVideosZip } from '../../services/storyboardVideoZip';
+import { useWorkbench } from '../../contexts/WorkbenchContext';
+import { toErrorMessage } from '../../utils/errorMessage';
 
 interface Script {
   id: number;
@@ -150,10 +154,34 @@ const SceneList: React.FC<SceneListProps> = ({
   const totalScenes = scenes.length;
   const scenesWithVideos = scenes.filter(s => s.videoUrl).length;
 
-  // 点击视频进度指示器 → 循环跳转到下一个缺少视频的分镜
-  const handleVideoProgressClick = () => {
+  const { showToast } = useToast();
+  const { currentProject } = useWorkbench();
+  const [videoZipExporting, setVideoZipExporting] = useState(false);
+
+  // 点击视频进度指示器：未全部完成时定位缺失分镜；全部完成后导出 ZIP
+  const handleVideoProgressClick = async () => {
     const missingScenes = scenes.filter(s => !s.videoUrl);
-    if (missingScenes.length === 0) return;
+    if (missingScenes.length === 0) {
+      if (videoZipExporting) return;
+      setVideoZipExporting(true);
+      showToast('正在打包全部视频…', 'info');
+      try {
+        const result = await exportStoryboardVideosZip(scenes, { projectName: currentProject?.name });
+        if (result.canceled) {
+          showToast('已取消保存', 'info');
+        } else {
+          showToast(
+            `已导出 ${result.count} 个视频${result.location ? `：${result.location}` : ''}`,
+            'success',
+          );
+        }
+      } catch (err) {
+        showToast(toErrorMessage(err) || '导出视频失败', 'error');
+      } finally {
+        setVideoZipExporting(false);
+      }
+      return;
+    }
     // 找到当前选中分镜之后的第一个缺视频的，如果没有就回到开头
     const currentIdx = selectedScene ? scenes.findIndex(s => s.id === selectedScene) : -1;
     const next = missingScenes.find(s => {
@@ -307,16 +335,26 @@ const SceneList: React.FC<SceneListProps> = ({
             </Tooltip>
           )}
           {scenes.length > 0 && (
-            <Tooltip content={scenesWithVideos === totalScenes ? '所有视频已完成' : '点击定位缺少视频的分镜'} placement="bottom">
+            <Tooltip
+              content={
+                scenesWithVideos === totalScenes
+                  ? (videoZipExporting ? '正在打包全部视频…' : '所有视频已完成 · 点击下载 ZIP（按分镜内容命名）')
+                  : '点击定位缺少视频的分镜'
+              }
+              placement="bottom"
+            >
               <button
-                onClick={handleVideoProgressClick}
+                onClick={() => { void handleVideoProgressClick(); }}
+                disabled={videoZipExporting}
                 className={`h-7 px-2.5 text-xs rounded-md border flex items-center gap-1.5 transition-all cursor-pointer ${
                   scenesWithVideos === totalScenes
-                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20'
                     : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]'
-                }`}
+                } ${videoZipExporting ? 'opacity-70 cursor-wait' : ''}`}
               >
-                <Video className="w-3.5 h-3.5" />
+                {videoZipExporting
+                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  : <Video className="w-3.5 h-3.5" />}
                 <span className="font-medium">{scenesWithVideos}/{totalScenes}</span>
               </button>
             </Tooltip>

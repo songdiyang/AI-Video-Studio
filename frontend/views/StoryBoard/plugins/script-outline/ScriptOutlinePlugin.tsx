@@ -23,28 +23,30 @@ const ScriptOutlinePlugin: React.FC = () => {
   const effectiveTitle = state.scriptContent ? state.scriptTitle : (state.referenceScriptTitle || '');
 
   const handleOpenScript = async (script: { id: number; episode_number: number; title: string }) => {
-    // 点击剧本卡片时，切换到该集（强绑定逻辑）
-    // 从 state.scripts 中找到完整的 Script 对象（包含 status）
+    // 点击剧本卡片时绑定该剧本（按 id，同一集可有多个剧本）
     const fullScript = state.scripts.find(s => s.id === script.id);
     if (fullScript) {
       handleEpisodeSelect(fullScript);
     }
 
     try {
-      const res = await fetch(`/api/scripts/project/${state.currentProjectId}/episode/${script.episode_number}`);
-      const data = await res.json();
-      
-      if (data?.script) {
-        // 打开统一的剧本创作中心标签页，传入剧本数据进入编辑模式
-        window.dispatchEvent(new CustomEvent('openScriptGenerateTab', {
-          detail: {
-            episodeNumber: script.episode_number,
-            scriptId: script.id,
-            scriptTitle: script.title || '',
-            scriptContent: data.script.content || '',
-          }
-        }));
+      let content = (fullScript as any)?.content as string | undefined;
+      if (typeof content !== 'string') {
+        // 列表未携带正文时按 id 精确回读，不能按集数取（同集可能有多本）
+        const res = await fetch(`/api/scripts/${script.id}`);
+        const data = res.ok ? await res.json() : null;
+        content = data?.script?.content || '';
       }
+
+      // 打开统一的剧本创作中心标签页，传入剧本数据进入编辑模式
+      window.dispatchEvent(new CustomEvent('openScriptGenerateTab', {
+        detail: {
+          episodeNumber: script.episode_number,
+          scriptId: script.id,
+          scriptTitle: script.title || '',
+          scriptContent: content || '',
+        }
+      }));
     } catch (err) {
       console.error('[ScriptOutlinePlugin] 加载剧本内容失败:', err);
       showToast('加载剧本内容失败', 'error');

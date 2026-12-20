@@ -361,7 +361,7 @@ async function loadStudioAssets(path: string, projectId: number | null): Promise
     const name = str(st?.name);
     const primaryId = Number(st?.environment_id) || Number(Array.isArray(st?.environment_ids) ? st.environment_ids[0]?.environment_id : 0);
     const envUrl = str(envById.get(primaryId)?.image_url);
-    put(name, str(st?.nine_grid_image_url) || str(st?.cover_image_url) || envUrl, Number(st?.id) || undefined);
+    put(name, str(st?.scene_image_url) || str(st?.nine_grid_image_url) || str(st?.cover_image_url) || envUrl, Number(st?.id) || undefined);
   }
   // 分镜地点也可能直接指向场景资产（与影棚同源，任一方有图即可出图）
   // 这类条目没有影棚库 ID，资产编辑页按 getStudio 打不开，所以不填 id

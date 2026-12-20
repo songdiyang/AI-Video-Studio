@@ -15,6 +15,8 @@ import { join } from 'node:path';
 import {
   SNAPSHOT_KEEP,
   assertInsideProject,
+  baseStateReady,
+  cleanCustomAttributes,
   cleanDialogues,
   createSnapshot,
   listProjects,
@@ -23,6 +25,7 @@ import {
   nextIdOf,
   pickFields,
   projectSummary,
+  publicState,
   readCollection,
   writeCollection,
 } from './lib.mjs';
@@ -68,7 +71,7 @@ test('工程摘要：清单 + 集合数量', () => {
   const summary = projectSummary(dir);
   assert.equal(summary.name, '测试工程');
   assert.deepEqual(summary.counts, {
-    scripts: 1, scenes: 2, characters: 1, props: 0, studios: 0, environments: 0, snapshots: 0,
+    scripts: 1, scenes: 2, characters: 1, character_states: 0, props: 0, studios: 0, environments: 0, snapshots: 0,
   });
 });
 
@@ -117,6 +120,26 @@ test('台词清洗：拒绝行内「某某：」前缀，保留说话人字段',
   ]);
   assert.throws(() => cleanDialogues([{ character: '周慧兰', line: '周慧兰：你吃了没有。' }]), /不得再带/);
   assert.throws(() => cleanDialogues([{ line: '   ' }]), /不能为空/);
+});
+
+test('台词清洗不把正文中间的长串/无边界冒号误判为说话人前缀', () => {
+  assert.deepEqual(cleanDialogues([{ line: '菜单上写着价格：30 元。' }]), [{ line: '菜单上写着价格：30 元。' }]);
+  assert.deepEqual(cleanDialogues([{ line: '他转过身来告诉我：别动。' }]), [{ line: '他转过身来告诉我：别动。' }]);
+});
+
+test('角色状态：属性变量归一与应用一致，白膜就绪判定只认三视图齐备', () => {
+  assert.equal(cleanCustomAttributes([{ key: '情绪', value: '紧张' }, '湿透', { key: '' }]),
+    '[{"key":"情绪","value":"紧张"},{"key":"湿透","value":""}]');
+  assert.equal(cleanCustomAttributes(''), '[]');
+  assert.throws(() => cleanCustomAttributes({ key: 'x' }), /必须是数组/);
+  const state = { character_id: 1, is_base_model: true, front_view_url: 'f', side_view_url: 's', back_view_url: 'b' };
+  assert.equal(baseStateReady(state, 1), true);
+  assert.equal(baseStateReady({ ...state, back_view_url: '' }, 1), false);
+  assert.equal(baseStateReady({ ...state, is_base_model: false }, 1), false);
+  assert.deepEqual(publicState({ tags: '["主角"]', custom_attributes: '[{"key":"情绪","value":"紧张"}]' }), {
+    tags: ['主角'],
+    custom_attributes: [{ key: '情绪', value: '紧张' }],
+  });
 });
 
 test('路径越界拒绝', () => {

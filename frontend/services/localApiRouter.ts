@@ -17,7 +17,6 @@ import {
   projectIdForPath,
 } from './localStore';
 import { routeAiAssistantSessions } from './localAiAssistant';
-import { assertProject } from './localAssetShared';
 import { routeAiChatAndModels } from './localAiAssistantChat';
 import { routeScripts, resolveScriptReferences } from './localScripts';
 import { makeUniqueScriptTitle } from './uniqueName';
@@ -31,7 +30,6 @@ import { routeEnvironments } from './localEnvironments';
 import { routeStudios } from './localStudios';
 import { routeProps } from './localProps';
 import { routeProjectsSub } from './localProjectsSub';
-import { routeNovels } from './localNovels';
 import { routeMisc } from './localMisc';
 import { routeRest } from './localRest';
 import { routeResourceLibrary } from './localResourceLibrary';
@@ -117,10 +115,6 @@ export interface PropsDoc {
   nextId: number;
   props: LocalProp[];
 }
-
-const EMPTY_STORYBOARDS: StoryboardsDoc = { nextId: 1, scenes: [] };
-const EMPTY_SCRIPTS: ScriptsDoc = { nextId: 1, scripts: [] };
-const EMPTY_PROPS: PropsDoc = { nextId: 1, props: [] };
 
 // ==================== 作用域键 ====================
 function scopeForScript(scriptId: number): string {
@@ -238,7 +232,7 @@ async function handleSceneContentPatch(idStr: string, body: any): Promise<Respon
   const doc = await loadStoryboards(path);
   const id = Number(idStr);
   const scene = doc.scenes.find((s) => s.id === id);
-  if (!scene || !assertProject(scene, path)) return jsonResponse({ message: '分镜不存在' }, 404);
+  if (!scene) return jsonResponse({ message: '分镜不存在' }, 404);
   const scalarFields = [
     'prompt_template', 'description', 'video_prompt', 'first_frame_prompt',
     'last_frame_prompt', 'negative_prompt', 'image_ref', 'video_url',
@@ -279,7 +273,7 @@ async function handleSceneMediaPatch(idStr: string, body: any): Promise<Response
   const doc = await loadStoryboards(path);
   const id = Number(idStr);
   const scene = doc.scenes.find((s) => s.id === id);
-  if (!scene || !assertProject(scene, path)) return jsonResponse({ message: '分镜不存在' }, 404);
+  if (!scene) return jsonResponse({ message: '分镜不存在' }, 404);
   const startFrame = body?.startFrame ?? body?.first_frame_url;
   const endFrame = body?.endFrame ?? body?.last_frame_url;
   const videoUrl = body?.videoUrl ?? body?.video_url;
@@ -357,14 +351,30 @@ async function handleScriptCreate(body: any): Promise<Response> {
   return jsonResponse({ success: true, scriptId: id, projectId: projectId ?? null, episodeNumber: script.episode_number, message: 'created' });
 }
 
+async function handleScriptGet(idStr: string): Promise<Response> {
+  const path = await pathFor(null);
+  if (!path) return jsonResponse({ script: null });
+  const id = Number(idStr);
+  const doc = await loadScripts(path);
+  const script = doc.scripts.find((s) => s.id === id);
+  if (!script) return jsonResponse({ script: null });
+  const [hydrated] = await resolveScriptReferences([script as any]);
+  return jsonResponse({ script: hydrated });
+}
+
 async function handleScriptUpdate(idStr: string, body: any): Promise<Response> {
   const path = await pathFor(body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadScripts(path);
   const id = Number(idStr);
   const script = doc.scripts.find((s) => s.id === id);
-  if (!script || !assertProject(script, path)) return jsonResponse({ message: '剧本不存在' }, 404);
+  if (!script) return jsonResponse({ message: '剧本不存在' }, 404);
   if (body.title !== undefined) script.title = body.title;
+  if (body.episodeNumber !== undefined && body.episodeNumber !== null && body.episodeNumber !== '') {
+    const ep = Number(body.episodeNumber);
+    if (!Number.isInteger(ep) || ep < 1) return jsonResponse({ message: '集数必须是正整数' }, 400);
+    script.episode_number = ep;
+  }
   if (body.content !== undefined && body.content !== '') script.content = body.content;
   script.updated_at = new Date().toISOString();
   saveScripts(path, doc);
@@ -378,7 +388,6 @@ async function handleScriptDelete(idStr: string): Promise<Response> {
   if (!Number.isFinite(id) || id <= 0) return jsonResponse({ message: '剧本 ID 非法' }, 400);
   const doc = await loadScripts(path);
   const target = doc.scripts.find((s) => s.id === id);
-  if (target && !assertProject(target, path)) return jsonResponse({ message: '剧本不存在' }, 404);
   doc.scripts = doc.scripts.filter((s) => s.id !== id);
   saveScripts(path, doc);
 
@@ -420,7 +429,7 @@ async function handlePropUpdate(idStr: string, body: any): Promise<Response> {
   const doc = await loadProps(path);
   const id = Number(idStr);
   const idx = doc.props.findIndex((p) => p.id === id);
-  if (idx === -1 || !assertProject(doc.props[idx], path)) return jsonResponse({ message: '道具不存在' }, 404);
+  if (idx === -1) return jsonResponse({ message: '道具不存在' }, 404);
   doc.props[idx] = { ...doc.props[idx], ...(body || {}), id, updated_at: new Date().toISOString() };
   saveProps(path, doc);
   return jsonResponse({ success: true, prop: doc.props[idx] });
@@ -432,7 +441,6 @@ async function handlePropDelete(idStr: string): Promise<Response> {
   const doc = await loadProps(path);
   const id = Number(idStr);
   const target = doc.props.find((p) => p.id === id);
-  if (target && !assertProject(target, path)) return jsonResponse({ message: '道具不存在' }, 404);
   doc.props = doc.props.filter((p) => p.id !== id);
   saveProps(path, doc);
   return okJson({ message: 'deleted' });
@@ -577,6 +585,7 @@ async function route(url: URL, method: string, body: any): Promise<Response | nu
   }
   if (pathname === '/api/scripts/create' && m === 'POST') return handleScriptCreate(body || {});
   if ((mt = pathname.match(/^\/api\/scripts\/(\d+)$/))) {
+    if (m === 'GET') return handleScriptGet(mt[1]);
     if (m === 'PUT') return handleScriptUpdate(mt[1], body || {});
     if (m === 'DELETE') return handleScriptDelete(mt[1]);
   }
@@ -677,20 +686,15 @@ async function route(url: URL, method: string, body: any): Promise<Response | nu
     const res = await routeEnvironments(url, m, body);
     if (res) return res;
   }
-  // 影棚（列表自愈迁移/详情/关联/剧本工作流/九宫） + 服装设定图生成
+  // 影棚（详情/关联/剧本工作流/九宫） + 服装设定图生成
   if (pathname === '/api/studios' || pathname.startsWith('/api/studios/') || pathname.startsWith('/api/costumes/')) {
     const res = await routeStudios(url, m, body);
     if (res) return res;
   }
 
-  // ---- projects 子资源（封面/裁剪/AI设置/剧本/小说大纲章节/漫画/短视频）----
+  // ---- projects 子资源（封面/裁剪/AI设置/剧本/漫画）----
   if (pathname.startsWith('/api/projects/')) {
     const res = await routeProjectsSub(url, m, body);
-    if (res) return res;
-  }
-  // ---- 小说工作台（/api/novels/:projectId/*）----
-  if (pathname.startsWith('/api/novels/')) {
-    const res = await routeNovels(url, m, body);
     if (res) return res;
   }
   // ---- 参考图 / 文件上传 / 用户资料 / 仪表盘统计 ----

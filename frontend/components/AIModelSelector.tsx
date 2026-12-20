@@ -1,7 +1,7 @@
 import React from 'react';
 import { Select, SelectItem } from '@heroui/react';
 import { Coins } from 'lucide-react';
-import { summarizeCapabilityOptions, isModelTypeAllowedForSlot } from '../utils/modelCapabilities';
+import { isModelTypeAllowedForSlot, getProviderLabel } from '../utils/modelCapabilities';
 
 export interface AIModel {
   id?: number;
@@ -119,7 +119,10 @@ const AIModelSelector: React.FC<AIModelSelectorProps> = ({
 
         return (
           <div className="flex items-center justify-between gap-2 w-full">
-            <span className="font-semibold truncate">{model.name}</span>
+            <div className="flex flex-col min-w-0">
+              <span className="font-semibold truncate">{model.name}</span>
+              <span className="text-[10px] leading-tight text-slate-400 truncate">{getProviderLabel(model.provider)}</span>
+            </div>
             {getPriceText(model) && (
               <div className="flex items-center gap-1 px-2 py-0.5 bg-linear-to-r from-amber-500/10 to-orange-500/10 border border-amber-500/20 rounded shrink-0">
                 <Coins className="w-3 h-3 text-amber-400" />
@@ -141,13 +144,15 @@ const AIModelSelector: React.FC<AIModelSelectorProps> = ({
           <div className="flex items-center justify-between gap-3 py-1">
             <div className="flex flex-col flex-1 min-w-0">
               <span className="font-semibold text-slate-100">{model.name}</span>
-              {/* 精简描述：只显示第一句或截断到60字符 */}
-              {model.description && (
-                <span className="text-xs text-slate-400 truncate" title={model.description}>
-                  {model.description.split('|')[0].trim().slice(0, 60)}
-                  {model.description.length > 60 ? '...' : ''}
-                </span>
-              )}
+              {/* 名称下方：厂商（左下角）+ 精简描述 */}
+              <span className="text-xs text-slate-400 truncate" title={model.description}>
+                <span className="text-slate-500">{getProviderLabel(model.provider)}</span>
+                {model.description && (() => {
+                  const snippet = model.description.split('|')[0].trim().slice(0, 60);
+                  if (!snippet) return null;
+                  return <>{` · ${snippet}${model.description.length > 60 ? '...' : ''}`}</>;
+                })()}
+              </span>
             </div>
             {getPriceText(model) && (
               <div className="flex items-center gap-1.5 px-2.5 py-1 bg-linear-to-r from-amber-500/10 to-orange-500/10 border border-amber-500/20 rounded-md shrink-0">

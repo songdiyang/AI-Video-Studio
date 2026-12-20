@@ -224,6 +224,30 @@ export async function updateScript(scriptId: number, title: string, content: str
   return data;
 }
 
+/**
+ * 更新剧本元信息（名称 / 所属集数），不改正文
+ */
+export async function updateScriptMeta(
+  scriptId: number,
+  fields: { title?: string; episodeNumber?: number },
+): Promise<{ message: string }> {
+  const body: Record<string, unknown> = {};
+  if (fields.title !== undefined) body.title = fields.title;
+  if (fields.episodeNumber !== undefined) body.episodeNumber = fields.episodeNumber;
+  const res = await fetch(`/api/scripts/${scriptId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.message || '保存剧本失败');
+  }
+  return data;
+}
+
 export async function generateScript(params: GenerateScriptParams): Promise<GenerateScriptResponse> {
   const res = await fetch('/api/scripts/generate', {
     method: 'POST',

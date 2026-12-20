@@ -4,8 +4,8 @@
  */
 
 import React, { useRef, useEffect } from 'react';
-import { Modal, ModalContent, ModalHeader, ModalBody, Button } from '@heroui/react';
-import { Play, Film } from 'lucide-react';
+import { Modal, ModalContent, ModalHeader, ModalBody } from '@heroui/react';
+import { Film } from 'lucide-react';
 import type { CompositionClip } from '../types';
 
 interface ClipPreviewModalProps {
@@ -29,7 +29,7 @@ const ClipPreviewModal: React.FC<ClipPreviewModalProps> = ({ clip, isOpen, onClo
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="2xl" classNames={{ backdrop: "bg-black/70" }}>
       <ModalContent>
-        {(onModalClose) => (
+        {() => (
           <>
             <ModalHeader className="flex items-center gap-2 text-sm">
               <Film className="w-4 h-4 text-blue-600" />

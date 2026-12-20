@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { History, Film, Image, ChevronLeft, ChevronRight, Check, Loader2, RefreshCw } from 'lucide-react';
+import { History, Film, Image, ChevronLeft, Check, Loader2, RefreshCw } from 'lucide-react';
 import { useToast } from '../../../contexts/ToastContext';
 import { bustCache } from '../../../services/mediaCache';
 
@@ -109,9 +109,6 @@ const VideoHistorySidebar: React.FC<VideoHistorySidebarProps> = ({
     if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
     return d.toLocaleDateString('zh-CN');
   };
-
-  // 查找当前版本对应的 videoUrl，用于高亮
-  const currentBatchId = versions.find(v => v.isCurrent)?.batchId;
 
   return (
     <AnimatePresence>

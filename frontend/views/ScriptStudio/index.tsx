@@ -5,7 +5,6 @@ import LoadingScreen from './LoadingScreen';
 import StoryBoard from '../StoryBoard';
 import { useAIModels } from '../../hooks/useAIModels';
 import { useToast } from '../../contexts/ToastContext';
-import { useLanguage } from '../../contexts/LanguageContext';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 
 const ScriptStudio: React.FC = () => {
@@ -78,6 +77,12 @@ const ScriptStudio: React.FC = () => {
               setScriptId(sid);
               setContent(targetScript.content);
               setTitle(targetScript.title);
+            } else if (sid && selectedProject) {
+              // 新建的集不在本地列表里：仍先绑定，否则旧 scriptId 会把工作台拉回上一集
+              setScriptId(sid);
+              setContent('');
+              setTitle(`第${ep}集`);
+              loadProjectScript(selectedProject.id, ep);
             }
           }}
           onCreateNextEpisode={async () => {

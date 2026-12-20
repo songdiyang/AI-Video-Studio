@@ -27,8 +27,6 @@ const PreviewEditorPlugin: React.FC = () => {
   // 拆分追问去重：工作坊每次防抖保存都会回调生成成功，同一剧本只问一次
   const splitAskedRef = useRef<Set<number>>(new Set());
 
-  const selectedSceneData = scenes.find(s => s.id === selectedScene);
-
   // 标签页跨集点击时切换集数
   const handleEpisodeChangeFromTab = useCallback((episodeNumber: number) => {
     const script = state.scripts.find(s => s.episode_number === episodeNumber);
@@ -36,12 +34,6 @@ const PreviewEditorPlugin: React.FC = () => {
       handleEpisodeSelect(script);
     }
   }, [state.scripts, handleEpisodeSelect]);
-
-  // 分镜保存/生成回调按目标 sceneId 绑定，避免 selectedScene 滞后写错对象
-  const bindSceneAction = useCallback(<T extends unknown[]>(fn: ((sceneId: number, ...args: T) => Promise<boolean>) | undefined) =>
-    fn ? (sceneId: number, ...args: T) => fn(sceneId, ...args) : undefined, []);
-  const bindSceneAction0 = useCallback(<T extends unknown[]>(fn: ((sceneId: number, ...args: T) => Promise<boolean>) | undefined) =>
-    fn ? (sceneId: number, ...args: T) => fn(sceneId, ...args) : undefined, []);
 
   // 剧本生成成功回调
   const handleScriptGenerated = useCallback(async (payload: any) => {
@@ -181,7 +173,6 @@ const PreviewEditorPlugin: React.FC = () => {
         videoModel: state.currentVideoModel,
         onImageModelChange: (model: string) => setState('currentImageModel', model),
         onVideoModelChange: (model: string) => setState('currentVideoModel', model),
-        hideDirectorSpace: true,
       }}
       directorSpaceProps={{
         projectId: state.currentProjectId,

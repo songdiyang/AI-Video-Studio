@@ -24,7 +24,7 @@ const source = readFileSync(fileURLToPath(new URL('./agentLoopState.ts', import.
 const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { saveLoopState, loadLoopState, clearLoopState, buildInterruptionNotice } =
+const { saveLoopState, loadLoopState, clearLoopState, buildInterruptionNotice, isInterruptionNotice, beginLoopRun, endLoopRun, isLoopRunActive } =
   await import('data:text/javascript;base64,' + Buffer.from(js, 'utf8').toString('base64'));
 
 const sampleState = (over = {}) => ({
@@ -101,4 +101,24 @@ test('中断告知：如实说明轮次与已执行动作，不宣称完成', ()
   assert.match(empty, /还没有执行任何动作/);
   const withPending = buildInterruptionNotice(sampleState({ pendingConfirm: [{ action: 'delete_scene', label: '删除分镜' }] }));
   assert.match(withPending, /1 个删除类操作在等待你确认/);
+});
+
+test('告知去重靠内容指纹：归档后服务端重写 id 仍能识别', () => {
+  assert.equal(isInterruptionNotice({ role: 'assistant', content: buildInterruptionNotice(sampleState()) }), true);
+  assert.equal(isInterruptionNotice({ role: 'user', content: buildInterruptionNotice(sampleState()) }), false);
+  assert.equal(isInterruptionNotice({ role: 'assistant', content: '普通回复' }), false);
+  assert.equal(isInterruptionNotice({ role: 'assistant', content: 123 }), false);
+  assert.equal(isInterruptionNotice(null), false);
+});
+
+test('活动循环登记：按工程+会话隔离，结束后注销', () => {
+  beginLoopRun(6, 60);
+  assert.equal(isLoopRunActive(6, 60), true);
+  assert.equal(isLoopRunActive(6, 61), false);
+  assert.equal(isLoopRunActive(7, 60), false);
+  endLoopRun(6, 60);
+  assert.equal(isLoopRunActive(6, 60), false);
+  // null 键不入登记表
+  beginLoopRun(null, 60);
+  assert.equal(isLoopRunActive(null, 60), false);
 });

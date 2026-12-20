@@ -15,7 +15,6 @@ import { readDoc } from './localStore';
 import {
   activePath,
   resolvePath,
-  assertProject,
   loadRestDoc,
   saveRestDoc,
   findById,
@@ -25,48 +24,8 @@ import {
   genImageToUrl,
   submitGenJob,
 } from './localAssetShared';
-
-/**
- * 存量自愈迁移：把历史 scenes 集合里的影棚按名并入 studios（幂等，忽略大小写与首尾空白），
- * 返回新建数量。影棚只有一个数据源（studios）：早期分镜拆分/绑定把影棚落进了 scenes，
- * 导致「分镜/导演空间读 scenes 有影棚、资源面板读 studios 没有影棚」的分裂。
- * 这里在读取 studios 前把存量补齐，让两个入口看到同一份影棚。
- */
-export async function migrateScenesToStudios(path: string): Promise<number> {
-  const [scenes, studios] = await Promise.all([
-    loadRestDoc(path, 'scenes'),
-    loadRestDoc(path, 'studios'),
-  ]);
-  if (!scenes.items.length) return 0;
-  const existing = new Set(
-    studios.items.map((it: any) => String(it?.name ?? '').trim().toLowerCase()),
-  );
-  const now = new Date().toISOString();
-  let created = 0;
-  for (const sc of scenes.items) {
-    const name = String(sc?.name ?? '').trim();
-    if (!name) continue;
-    const key = name.toLowerCase();
-    if (existing.has(key)) continue;
-    studios.items.push({
-      id: studios.nextId++,
-      project_id: sc.project_id ?? null,
-      name,
-      description: sc.description ?? null,
-      environment_id: null,
-      building_ids: [],
-      element_ids: [],
-      generation_status: 'pending',
-      sort_order: studios.items.length,
-      created_at: sc.created_at ?? now,
-      updated_at: now,
-    });
-    existing.add(key);
-    created++;
-  }
-  if (created > 0) saveRestDoc(path, 'studios', studios);
-  return created;
-}
+import { toVisionImageUrls } from './mediaInfo';
+import { persistGeneratedMedia } from './localMedia';
 
 // ==================== 影棚详情 ====================
 
@@ -150,7 +109,7 @@ async function mutateStudio(studioId: number, fn: (studio: any) => void): Promis
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'studios');
   const studio = findById(doc.items, studioId);
-  if (!studio || !assertProject(studio, path)) return jsonResponse({ message: '影棚不存在' }, 404);
+  if (!studio) return jsonResponse({ message: '影棚不存在' }, 404);
   fn(studio);
   studio.updated_at = new Date().toISOString();
   saveRestDoc(path, 'studios', doc);
@@ -196,13 +155,105 @@ function attachElement(studio: any, elementId: number, body: any) {
   }
 }
 
+// ==================== 九宫格拆分（供智能体/场景图选择使用） ====================
+
+/** 同一影棚的拆分请求合并，避免列表/详情并发触发重复拆分 */
+const nineGridSplitInFlight = new Map<number, Promise<string[]>>();
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('九宫格图片加载失败'));
+    img.src = src;
+  });
+}
+
+/**
+ * 把影棚九宫格合成图按 3×3 等分拆成 9 张单格图并落地到工程 media/。
+ * 行优先编号：1=左上，3=右上，7=左下，9=右下（与智能体选择口径一致）。
+ */
+async function splitNineGridToTiles(studioId: number, projectId: number, url: string): Promise<string[]> {
+  const running = nineGridSplitInFlight.get(studioId);
+  if (running) return running;
+  const job = (async () => {
+    const [vision] = await toVisionImageUrls([url]);
+    const dataUrl = vision?.dataUrl;
+    if (!dataUrl) throw new Error(vision?.error || '九宫格图片读取失败');
+    const img = await loadImageElement(dataUrl);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (!w || !h) throw new Error('九宫格图片尺寸异常');
+    const tiles: string[] = [];
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 3; col++) {
+        const sx = Math.round((w * col) / 3);
+        const ex = Math.round((w * (col + 1)) / 3);
+        const sy = Math.round((h * row) / 3);
+        const ey = Math.round((h * (row + 1)) / 3);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, ex - sx);
+        canvas.height = Math.max(1, ey - sy);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('无画布上下文，无法拆分九宫格');
+        ctx.drawImage(img, sx, sy, ex - sx, ey - sy, 0, 0, ex - sx, ey - sy);
+        const index = row * 3 + col + 1;
+        tiles.push(await persistGeneratedMedia(projectId, canvas.toDataURL('image/png'), `studio${studioId}_ninegrid_tile${index}`));
+      }
+    }
+    return tiles;
+  })();
+  nineGridSplitInFlight.set(studioId, job);
+  try {
+    return await job;
+  } finally {
+    nineGridSplitInFlight.delete(studioId);
+  }
+}
+
+/** 存量九宫格补拆：列表读取时把尚未拆分的影棚补齐一次；失败标记后不再重试 */
+const nineGridBackfillInFlight = new Map<string, Promise<void>>();
+
+async function backfillNineGridTiles(path: string): Promise<void> {
+  const running = nineGridBackfillInFlight.get(path);
+  if (running) return running;
+  const job = (async () => {
+    const doc = await loadRestDoc(path, 'studios');
+    let changed = false;
+    for (const st of doc.items as any[]) {
+      const url = String(st?.nine_grid_image_url || '');
+      if (!url) continue;
+      if (Array.isArray(st?.nine_grid_tiles) && st.nine_grid_tiles.length) continue;
+      if (st?.nine_grid_split_status === 'failed') continue;
+      try {
+        const tiles = await splitNineGridToTiles(Number(st.id), Number(st.project_id) || 0, url);
+        st.nine_grid_tiles = tiles;
+        st.nine_grid_split_status = 'completed';
+        st.updated_at = new Date().toISOString();
+        changed = true;
+      } catch (err) {
+        console.warn('[localStudios] 九宫格拆分失败（标记后不再重试）:', err);
+        st.nine_grid_split_status = 'failed';
+        changed = true;
+      }
+    }
+    if (changed) saveRestDoc(path, 'studios', doc);
+  })();
+  nineGridBackfillInFlight.set(path, job);
+  try {
+    await job;
+  } finally {
+    nineGridBackfillInFlight.delete(path);
+  }
+}
+
 // 九宫组装图生成
 async function handleNineGrid(studioId: number, body: any): Promise<Response> {
   const path = await resolvePath(body?.project_id ?? body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'studios');
   const studio = findById(doc.items, studioId);
-  if (!studio || !assertProject(studio, path)) return jsonResponse({ message: '影棚不存在' }, 404);
+  if (!studio) return jsonResponse({ message: '影棚不存在' }, 404);
   const projectId = Number(studio.project_id) || 0;
   // 组装提示词聚合绑定的环境（1:N，主环境在前）与建筑，避免多环境影棚出图丢组件
   const edoc = await loadRestDoc(path, 'environments');
@@ -214,10 +265,12 @@ async function handleNineGrid(studioId: number, body: any): Promise<Response> {
     .map((l: any) => findById(bdoc.items, l?.building_id)?.name)
     .filter(Boolean);
   const components = [...envNames.map((n: string) => `环境「${n}」`), ...buildNames.map((n: string) => `建筑「${n}」`)];
-  const prompt = String(
+  const basePrompt = String(
     [studio.description, components.length ? `影棚组成：${components.join('、')}` : '']
       .filter(Boolean).join('；') || studio.name || '影棚九宫组装图，3×3 九机位视角',
   );
+  // 严格等分九宫格，保证后续可按 3×3 精确裁切出单格场景图
+  const prompt = `${basePrompt}；严格 3×3 等分九宫格布局：画面横向纵向各三等分，共九格，每格一个不同机位/视角，格与格之间边界清晰，格内不出现分隔线文字或编号`;
   studio.nine_grid_generation_status = 'generating';
   saveRestDoc(path, 'studios', doc);
   const jobId = submitGenJob({
@@ -229,13 +282,22 @@ async function handleNineGrid(studioId: number, body: any): Promise<Response> {
       const url = await genImageToUrl({ imageModel: body?.imageModel, prompt, projectId, nameHint: `studio${studioId}_ninegrid`, aspectRatio: '1:1' });
       const d2 = await loadRestDoc(path, 'studios');
       const s = findById(d2.items, studioId);
+      let tileCount = 0;
       if (s) {
         s.nine_grid_image_url = url;
         s.nine_grid_generation_status = 'completed';
+        try {
+          s.nine_grid_tiles = await splitNineGridToTiles(studioId, projectId, url);
+          s.nine_grid_split_status = 'completed';
+          tileCount = s.nine_grid_tiles.length;
+        } catch (err) {
+          console.warn('[localStudios] 九宫格拆分失败，保留合成图:', err);
+          s.nine_grid_split_status = 'failed';
+        }
         s.updated_at = new Date().toISOString();
         saveRestDoc(path, 'studios', d2);
       }
-      return { nine_grid_image_url: url };
+      return { nine_grid_image_url: url, nine_grid_tiles: tileCount };
     },
   });
   return jsonResponse({ message: 'generating', jobId, studioId, status: 'generating' });
@@ -337,7 +399,7 @@ async function handleCostumeGenerateViews(id: number, body: any): Promise<Respon
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
   const doc = await loadRestDoc(path, 'costumes');
   const c = findById(doc.items, id);
-  if (!c || !assertProject(c, path)) return jsonResponse({ message: '服装不存在' }, 404);
+  if (!c) return jsonResponse({ message: '服装不存在' }, 404);
   const projectId = Number(c.project_id) || 0;
   const base = String(c.outfit_prompt || c.generation_prompt || c.description || c.name || '服装设定图，白色人体模型');
   c.generation_status = 'generating';
@@ -369,12 +431,11 @@ export async function routeStudios(url: URL, method: string, body: any): Promise
   const m = method.toUpperCase();
   let mt: RegExpMatchArray | null;
 
-  // 影棚列表自愈迁移：读取前把历史 scenes 影棚并入 studios，保证影棚只有 studios 一个数据源，
-  // 然后返回 null 交回 routeRest 正常输出 { studios } 列表。
+  // 存量九宫格补拆：列表读取前补齐单格图（失败标记后不再重试）
   if (p === '/api/studios' && m === 'GET') {
     const pidRaw = url.searchParams.get('projectId');
     const path = await resolvePath(pidRaw ? Number(pidRaw) : null);
-    if (path) await migrateScenesToStudios(path);
+    if (path) await backfillNineGridTiles(path);
     return null;
   }
 

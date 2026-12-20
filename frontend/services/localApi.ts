@@ -11,6 +11,8 @@ export interface AIModelConfig {
   model_name: string;
   api_key: string;
   api_base?: string;
+  /** 接口协议：openai=chat/completions 兼容（默认），anthropic=messages 兼容 */
+  api_protocol?: 'openai' | 'anthropic';
   enabled?: boolean;
   is_default?: boolean;
   /** 桌面端：密钥已存入 DPAPI 保险箱，api_key 字段留空，读取时水合 */
@@ -69,8 +71,7 @@ async function getTauriApi() {
 // 配置元数据（provider / model_name / api_base / 启用与默认标记）存 localStorage。
 // 密钥本体：桌面端交给 Rust DPAPI 保险箱（app_docs/secrets/，按当前 Windows 用户加密），
 // 配置里只留 key_stored 标记；listAIModelConfigs 读取时解密水合回 api_key，
-// 下游请求代码（localAI 等）无感知。旧版明文密钥首次读取时一次性迁移进保险箱。
-// 浏览器降级形态（非 Tauri）无系统凭据库可用，沿用 localStorage 明文。
+// 下游请求代码（localAI 等）无感知。浏览器降级形态（非 Tauri）无系统凭据库可用，沿用 localStorage 明文。
 
 const AI_CONFIGS_KEY = 'ai_model_configs';
 
@@ -100,15 +101,27 @@ async function secretDelete(name: string): Promise<void> {
 export const DEFAULT_API_BASES: Record<string, string> = {
   deepseek: 'https://api.deepseek.com/v1',
   qwen: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  qianwenai: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
   doubao: 'https://ark.cn-beijing.volces.com/api/v3',
   zhipu: 'https://open.bigmodel.cn/api/paas/v4',
   openai: 'https://api.openai.com/v1',
   kling: 'https://api.klingai.com',
 };
 
+/** 是否为千问 MaaS 网关（OpenAI 兼容文本 + DashScope 原生媒体接口） */
+export function isQianwenMaas(config: { provider?: string }): boolean {
+  return (config.provider || '').toLowerCase() === 'qianwenai';
+}
+
 /** 获取模型的 API Base URL（去除末尾斜杠） */
 export function getApiBase(config: AIModelConfig): string {
   return (config.api_base || DEFAULT_API_BASES[config.provider] || '').replace(/\/$/, '');
+}
+
+/** 千问 MaaS：从 OpenAI 兼容 base 推导 DashScope 原生根（图片/视频在 /api/v1 下） */
+export function dashscopeRoot(base: string): string {
+  const hit = /^(.*?)\/compatible-mode\/v1\/?$/.exec(base || '');
+  return hit ? hit[1] : (base || '').replace(/\/$/, '');
 }
 
 function readAIConfigs(): AIModelConfig[] {
@@ -155,21 +168,10 @@ export async function saveAIModelKey(config: AIModelConfig): Promise<void> {
 export async function listAIModelConfigs(): Promise<AIModelConfig[]> {
   const configs = readAIConfigs();
   if (!isTauri()) return configs;
-  // 水合：从保险箱解密回 api_key；顺带把旧版明文密钥一次性迁移进保险箱
-  let migrated = false;
+  // 水合：从保险箱解密回 api_key
   const hydrated: AIModelConfig[] = [];
   for (const c of configs) {
     const keyId = secretKeyId(c.provider, c.model_name);
-    if (c.api_key && c.api_key.trim()) {
-      try {
-        await secretSet(keyId, c.api_key.trim());
-        c.api_key = '';
-        c.key_stored = true;
-        migrated = true;
-      } catch (e) {
-        console.warn('[localApi] 密钥迁移进保险箱失败，暂保留原状:', e);
-      }
-    }
     if (c.key_stored) {
       try {
         const key = await secretGet(keyId);
@@ -181,7 +183,6 @@ export async function listAIModelConfigs(): Promise<AIModelConfig[]> {
     }
     hydrated.push(c);
   }
-  if (migrated) writeAIConfigs(configs);
   return hydrated;
 }
 
@@ -273,9 +274,11 @@ export async function testAIModelConnection(config: AIModelConfig): Promise<Conn
 
 // ─── 分类别模型功能测试 ──────────────────────────────────────
 
-/** 测试用的 1x1 像素红色 PNG 图片 base64 */
+/** 测试用的双色 PNG（64×64，左半红右半蓝）base64。
+ *  图片是艺术创作的主链路：添加文本/多模态模型时发送该图并要求说出两个颜色，
+ *  同时包含红与蓝才算通过——静默丢图或瞎猜的模型会露馅，不允许录入。 */
 const TEST_IMAGE_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAU0lEQVR42u3PMQ0AAAgDMERMDv5VIAYJXHxNaqA1yav0vCoBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgcsC6vSBAD9qCYMAAAAASUVORK5CYII=';
 
 /** 将厂商（尤其火山方舟 Ark）常见业务错误转成中文可操作提示；无法识别时返回 null */
 function humanizeApiError(status: number, raw: string): string | null {
@@ -375,82 +378,73 @@ async function proxyVendorFetch(url: string, init: RequestInit, timeoutMs = 1500
   return fetchWithTimeout(url, init, timeoutMs);
 }
 
-/** 文本模型测试：发送"你好" */
-async function testTextModel(base: string, apiKey: string, modelId: string): Promise<ConnectionTestResult> {
-  const url = `${base}/chat/completions`;
+/**
+ * 文本/多模态模型测试：必须通过图像分析。
+ * 图片是艺术创作的主链路——发送双色测试图（左红右蓝），回复需同时识别出红与蓝；
+ * 不支持图片（400）或静默忽略图片（回答对不上颜色）的模型一律不允许录入。
+ */
+async function testTextModel(base: string, apiKey: string, modelId: string, protocol?: 'openai' | 'anthropic'): Promise<ConnectionTestResult> {
+  const anthropic = protocol === 'anthropic';
+  const url = anthropic ? `${base}/messages` : `${base}/chat/completions`;
+  const headers: Record<string, string> = anthropic
+    ? { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+    : { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` };
+  const question = '这张图片左半边和右半边分别是什么颜色？只回答两个颜色。';
+  const visionContent = anthropic
+    ? [
+        { type: 'text', text: question },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: TEST_IMAGE_BASE64 } },
+      ]
+    : [
+        { type: 'text', text: question },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${TEST_IMAGE_BASE64}` } },
+      ];
   try {
     const res = await proxyVendorFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{ role: 'user', content: '你好' }],
-        max_tokens: 16,
-      }),
+      headers,
+      body: JSON.stringify({ model: modelId, max_tokens: 200, messages: [{ role: 'user', content: visionContent }] }),
     });
-    if (res.ok) {
-      const data = await res.json();
-      const reply = data?.choices?.[0]?.message?.content || '';
-      return { ok: true, status: 'success', message: `文本模型测试通过，模型回复: "${reply.slice(0, 50)}${reply.length > 50 ? '…' : ''}"` };
+    if (!res.ok) {
+      const detail = await extractErrorMessage(res);
+      if (res.status === 401) {
+        return {
+          ok: false, status: 'failed', message: 'API 密钥认证失败',
+          detail: '请检查：\n1. API 密钥是否正确（没有多余空格）\n2. 密钥是否已过期或被撤销\n3. 账户是否有余额或配额\n\n原始错误: ' + detail,
+        };
+      }
+      return { ok: false, status: 'failed', message: '图像分析测试失败：该模型不支持图像输入，无法录入', detail };
     }
-    const detail = await extractErrorMessage(res);
-    return { ok: false, status: 'failed', message: '文本模型测试失败', detail };
-  } catch (err) {
-    return { ok: false, status: 'failed', message: '文本模型请求异常', detail: toErrorMessage(err) || '网络错误' };
-  }
-}
-
-/** 多模态模型测试：发送一张图片问"这是什么" */
-async function testMultimodalModel(base: string, apiKey: string, modelId: string): Promise<ConnectionTestResult> {
-  const url = `${base}/chat/completions`;
-  try {
-    const res = await proxyVendorFetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{
-          role: 'user',
-          content: [
-            { type: 'text', text: '这是什么？请用一句话描述。' },
-            { type: 'image_url', image_url: { url: `data:image/png;base64,${TEST_IMAGE_BASE64}` } },
-          ],
-        }],
-        max_tokens: 64,
-      }),
-    }, 20000);
-    if (res.ok) {
-      const data = await res.json();
-      const reply = data?.choices?.[0]?.message?.content || '';
-      return { ok: true, status: 'success', message: `多模态模型测试通过，模型回复: "${reply.slice(0, 80)}${reply.length > 80 ? '…' : ''}"` };
-    }
-    const detail = await extractErrorMessage(res);
-    
-    // 友好的错误提示
-    if (res.status === 401) {
-      return { 
-        ok: false, 
-        status: 'failed', 
-        message: 'API 密钥认证失败', 
-        detail: '请检查：\n1. API 密钥是否正确（没有多余空格）\n2. 密钥是否已过期或被撤销\n3. 账户是否有余额或配额\n4. 是否已开通多模态权限\n\n原始错误: ' + detail 
+    const data = await res.json();
+    const reply = anthropic
+      ? (Array.isArray(data?.content) ? data.content : []).filter((b: any) => b?.type === 'text').map((b: any) => b.text).join('')
+      : data?.choices?.[0]?.message?.content || '';
+    const sawWarm = /(红|red|pink|crimson|scarlet|magenta)/i.test(reply);
+    const sawCool = /(蓝|blue|navy|cyan|青|靛)/i.test(reply);
+    if (!(sawWarm && sawCool)) {
+      return {
+        ok: false, status: 'failed',
+        message: '图像分析测试未通过：模型没有正确识别测试图（可能静默忽略图片），无法录入',
+        detail: `模型回复："${String(reply).slice(0, 80)}"（测试图左红右蓝，应同时说出红色与蓝色）`,
       };
     }
-    
-    return { ok: false, status: 'failed', message: '多模态模型测试失败', detail };
+    return { ok: true, status: 'success', message: `图像分析测试通过，模型识别出测试图：${reply.slice(0, 60)}` };
   } catch (err) {
-    return { ok: false, status: 'failed', message: '多模态模型请求异常', detail: toErrorMessage(err) || '网络错误' };
+    return { ok: false, status: 'failed', message: '模型请求异常（图像分析测试未完成，不允许录入）', detail: toErrorMessage(err) || '网络错误' };
   }
 }
 
-/** 图片模型测试：请求生成一张极简图片 */
-async function testImageModel(base: string, apiKey: string, modelId: string): Promise<ConnectionTestResult> {
-  const url = `${base}/images/generations`;
+/** 多模态模型测试：与文本测试同一口径——必须通过图像分析（颜色双校验） */
+async function testMultimodalModel(base: string, apiKey: string, modelId: string, protocol?: 'openai' | 'anthropic'): Promise<ConnectionTestResult> {
+  return testTextModel(base, apiKey, modelId, protocol);
+}
+
+/** 图片模型测试：请求生成一张极简图片；千问 MaaS 媒体接口走 DashScope 多模态生成 */
+async function testImageModel(base: string, apiKey: string, modelId: string, provider?: string): Promise<ConnectionTestResult> {
+  const maas = isQianwenMaas({ provider });
+  const url = maas
+    ? `${dashscopeRoot(base)}/api/v1/services/aigc/multimodal-generation/generation`
+    : `${base}/images/generations`;
   // Seedream 全系要求成图面积 ≥ 921600 像素（256x256 会被方舟拒绝）；
   // 2K 是 Seedream 5.0 pro/flash、5.0 lite、4.5、4.0 共同支持的分辨率档位。
   const size = /^doubao-seedream/i.test(modelId) ? '2K' : '256x256';
@@ -461,12 +455,9 @@ async function testImageModel(base: string, apiKey: string, modelId: string): Pr
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model: modelId,
-        prompt: 'a red dot on white background',
-        n: 1,
-        size,
-      }),
+      body: JSON.stringify(maas
+        ? { model: modelId, input: { messages: [{ role: 'user', content: [{ text: 'a red dot on white background' }] }] }, parameters: { size: '1024*1024', n: 1 } }
+        : { model: modelId, prompt: 'a red dot on white background', n: 1, size }),
     }, 60000);
     if (res.ok) {
       return { ok: true, status: 'success', message: '图片模型测试通过，成功生成图片' };
@@ -478,28 +469,32 @@ async function testImageModel(base: string, apiKey: string, modelId: string): Pr
   }
 }
 
-/** 视频模型测试：请求生成最低分辨率(480p)、最短时长(4s)的小猫走路视频，尽量少耗额度/时间 */
-async function testVideoModel(base: string, apiKey: string, modelId: string): Promise<ConnectionTestResult> {
-  // Ark 视频生成为异步任务：POST /contents/generations/tasks 提交，返回任务 id 即视为连通
-  const url = `${base}/contents/generations/tasks`;
+/** 视频模型测试：请求生成最低分辨率、最短时长的小猫走路视频，尽量少耗额度/时间 */
+async function testVideoModel(base: string, apiKey: string, modelId: string, provider?: string): Promise<ConnectionTestResult> {
+  const maas = isQianwenMaas({ provider });
+  // Ark：POST /contents/generations/tasks；千问 MaaS：DashScope 异步 video-synthesis
+  const url = maas
+    ? `${dashscopeRoot(base)}/api/v1/services/aigc/video-generation/video-synthesis`
+    : `${base}/contents/generations/tasks`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` };
+  if (maas) headers['X-DashScope-Async'] = 'enable';
   try {
     const res = await proxyVendorFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: modelId,
-        content: [{ type: 'text', text: 'A small cat walking on a white floor, minimal quality' }],
-        // 测试统一用最低分辨率 + 最短时长（方舟 Seedance 全系最低 480p、最短 4s）
-        resolution: '480p',
-        duration: 4,
-      }),
+      headers,
+      body: JSON.stringify(maas
+        ? { model: modelId, input: { prompt: 'A small cat walking on a white floor, minimal quality' }, parameters: { size: '832*480', duration: 5 } }
+        : {
+            model: modelId,
+            content: [{ type: 'text', text: 'A small cat walking on a white floor, minimal quality' }],
+            // 测试统一用最低分辨率 + 最短时长（方舟 Seedance 全系最低 480p、最短 4s）
+            resolution: '480p',
+            duration: 4,
+          }),
     }, 30000);
     if (res.ok || res.status === 202) {
       const data = await res.json().catch(() => null);
-      const taskId = data?.id || data?.task_id || data?.data?.id;
+      const taskId = data?.output?.task_id || data?.id || data?.task_id || data?.data?.id;
       if (taskId || res.status === 202) {
         return { ok: true, status: 'success', message: '视频模型测试通过，视频生成任务已提交' };
       }
@@ -535,13 +530,13 @@ export async function testModelByCategory(
 
   switch (category) {
     case 'text':
-      return testTextModel(base, config.api_key, modelId);
+      return testTextModel(base, config.api_key, modelId, config.api_protocol);
     case 'multimodal':
-      return testMultimodalModel(base, config.api_key, modelId);
+      return testMultimodalModel(base, config.api_key, modelId, config.api_protocol);
     case 'image':
-      return testImageModel(base, config.api_key, modelId);
+      return testImageModel(base, config.api_key, modelId, config.provider);
     case 'video':
-      return testVideoModel(base, config.api_key, modelId);
+      return testVideoModel(base, config.api_key, modelId, config.provider);
     default:
       return { ok: false, status: 'failed', message: `未知的模型类别: ${category}` };
   }

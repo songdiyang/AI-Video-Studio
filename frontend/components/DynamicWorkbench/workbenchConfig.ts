@@ -166,35 +166,6 @@ export function updateWorkbenchStateForProject(
 
 // ==================== 组件名称映射 ====================
 
-/**
- * 组件标识符到组件路径的映射
- * 用于懒加载
- */
-export const COMPONENT_PATHS: Record<string, string> = {
-  // 漫剧工作台
-  ScriptPanel: 'views/ScriptStudio/ScriptPanel',
-  StoryBoard: 'views/StoryBoard',
-  VideoComposition: 'views/VideoComposition',
-  
-  // 漫画工作台
-  MangaScriptPanel: 'views/MangaWorkbench/ScriptPanel',
-  PageLayout: 'views/MangaWorkbench/PageLayout',
-  DrawingTools: 'views/MangaWorkbench/DrawingTools',
-  
-  // 短视频工作台
-  VideoScriptPanel: 'views/ShortVideoWorkbench/ScriptPanel',
-  TimelineEditor: 'views/ShortVideoWorkbench/TimelineEditor',
-  EffectsEditor: 'views/ShortVideoWorkbench/EffectsEditor',
-  
-  // 小说工作台
-  OutlinePlanner: 'views/NovelWorkbench/OutlinePlanner',
-  ChapterManager: 'views/NovelWorkbench/ChapterManager',
-  TextEditor: 'views/NovelWorkbench/TextEditor',
-  CharacterManager: 'views/NovelWorkbench/CharacterManager',
-  SceneManager: 'views/NovelWorkbench/SceneManager',
-  WorldViewEditor: 'views/NovelWorkbench/WorldViewEditor',
-};
-
 export default {
   getWorkbenchConfigForType,
   getWorkbenchTabs,
@@ -207,5 +178,4 @@ export default {
   updateWorkbenchStateForProject,
   getIcon,
   ICON_MAP,
-  COMPONENT_PATHS,
 };

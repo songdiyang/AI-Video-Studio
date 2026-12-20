@@ -71,6 +71,30 @@ export function findArtStylePreset(key: string | undefined | null) {
   return ART_STYLE_PRESETS.find((preset) => preset.key === (key || ''));
 }
 
+/** 与工程美术风格直接冲突的存量提示词风格词（长词优先，避免留下半截） */
+const CONFLICT_STYLE_TOKENS = ['电影感写实画面', '写实画面', '超写实', '照片级', '写实风格', '真人实拍', '35mm胶片', '胶片质感', '写实'];
+
+/**
+ * 工程美术风格硬约束：前置注入并清洗提示词里与之冲突的风格词。
+ * 末尾追加权重太低，模型会执行提示词内部更早的「写实/胶片」指令；
+ * 风格本身含某族词（如写实电影预设）时不清洗该族，避免误伤工程意图。
+ */
+export function applyArtStyleConstraint(prompt: string, artStyle: string): string {
+  const base = (prompt || '').trim();
+  const style = (artStyle || '').trim();
+  if (!style) return base;
+  let cleaned = base;
+  for (const token of CONFLICT_STYLE_TOKENS) {
+    const family = token.includes('写实') ? '写实' : token.includes('胶片') ? '胶片' : token;
+    if (style.includes(family)) continue;
+    cleaned = cleaned.split(token).join('');
+  }
+  cleaned = cleaned
+    .replace(/，{2,}/g, '，').replace(/,{2,}/g, ',')
+    .replace(/^[，,\s]+/, '').replace(/[，,\s]+$/, '');
+  return `【美术风格硬约束】${style}。${cleaned}`;
+}
+
 /** 工程生成参数变更事件名（detail: { projectId, settings }） */
 export const PROJECT_SETTINGS_CHANGED = 'project-generation-settings-changed';
 

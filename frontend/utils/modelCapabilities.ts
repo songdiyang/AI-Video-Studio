@@ -28,6 +28,27 @@ export function isModelTypeAllowedForSlot(modelType: string, slot: string): bool
   return getModelTypesForSlot(slot).some(t => t.toUpperCase() === mt);
 }
 
+/** 模型厂商显示名：与设置 › 模型的厂商目录保持一致（未知 provider 原样回退） */
+export const MODEL_PROVIDER_LABELS: Record<string, string> = {
+  deepseek: 'DeepSeek',
+  doubao: '火山引擎',
+  qianwenai: '千问 MaaS',
+  qwen: '通义千问',
+  zhipu: '智谱 AI',
+  openai: 'OpenAI',
+  kling: '可灵',
+  seedance: 'Seedance',
+  vidu: 'Vidu',
+  custom: '自定义',
+};
+
+/** 取厂商显示名；未收录的 provider 回退原值（空值返回空串） */
+export function getProviderLabel(provider: string | null | undefined): string {
+  const key = String(provider || '').trim();
+  if (!key) return '';
+  return MODEL_PROVIDER_LABELS[key.toLowerCase()] || key;
+}
+
 /** 模型的类型字段形态（type/category 任一）。 */
 interface TypedModelLike {
   type?: string | null;

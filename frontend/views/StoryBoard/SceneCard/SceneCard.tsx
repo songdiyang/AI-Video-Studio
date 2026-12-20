@@ -1,25 +1,16 @@
 import React, { useState, useCallback, useEffect, memo } from 'react';
-import { Card, CardBody, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, Button, Checkbox, Tooltip } from '@heroui/react';
-import { Trash2, ImageIcon, Pencil, Plus, Edit3, Download, Film, Image } from 'lucide-react';
-import SceneImageGenerator from '../SceneImageGenerator';
+import { Card, CardBody, Tooltip } from '@heroui/react';
+import { ImageIcon, Pencil } from 'lucide-react';
 import { StoryboardScene } from '../useSceneManager';
 import { TaskState } from '../../../hooks/useTaskRunner';
-import SceneCardHeader from './SceneCardHeader';
-import SceneCardContent from './SceneCardContent';
-import SceneCardMetadata from './SceneCardMetadata';
-import SceneCardActions from './SceneCardActions';
 import VideoPreviewModal from './VideoPreviewModal';
 import LazyImage from '../../../components/LazyImage';
-import { validateFrameReadiness, formatValidationMessage } from '../utils/validateFrameReadiness';
 import { useToast } from '../../../contexts/ToastContext';
 import { useConfirm } from '../../../contexts/ConfirmContext';
-import { SpatialDescription } from '../useSceneManager';
 import type { StoryboardValidationIssue } from '../utils/validateStoryboardContent';
 import { getWorstSeverity } from '../utils/validateStoryboardContent';
 import StoryboardLockButton from '../components/StoryboardLockButton';
 import { ShotSizeBadge, ShotSizeSelector } from '../components/ShotSizeSelector';
-// import { CameraMovementSelector } from '../components/CameraMovementSelector';
-// import { CAMERA_MOVEMENT_LABELS } from '../components/CameraMovementSelector';
 import { FrameTypeSelector } from '../components/FrameTypeSelector';
 
 export interface SceneCardProps {
@@ -49,19 +40,10 @@ const SceneCard: React.FC<SceneCardProps> = ({
   scene,
   index,
   isSelected,
-  isFirst,
-  isLast,
-  projectId,
-  scriptId,
   onSelect,
-  onMoveUp,
-  onMoveDown,
-  onDelete,
   onUpdateDescription,
-  onGenerateImage,
   onGenerateVideo,
   onUpdateScene,
-  onOpenSketchEditor,
   imageTask,
   videoTask,
   validationIssues,
@@ -74,8 +56,6 @@ const SceneCard: React.FC<SceneCardProps> = ({
   const [editedDescription, setEditedDescription] = useState(originalDescription);
   const [isSavingDescription, setIsSavingDescription] = useState(false);
   const [showVideoPreview, setShowVideoPreview] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [dontAskAgain, setDontAskAgain] = useState(false);
   const { showToast } = useToast();
   const { confirm } = useConfirm();
 
@@ -107,69 +87,6 @@ const SceneCard: React.FC<SceneCardProps> = ({
     }
   }, [scene.id, onUpdateScene]);
 
-  // 删除首尾帧（动作镜头同时删除首帧和尾帧）
-  const handleDeleteFrames = useCallback(async () => {
-    try {
-      await fetch(`/api/storyboards/${scene.id}/media`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ startFrame: null, endFrame: null })
-      });
-      // 更新本地状态
-      if (onUpdateScene) {
-        onUpdateScene(scene.id, { startFrame: undefined, endFrame: undefined, imageUrl: undefined });
-      }
-      console.log('[SceneCard] 已删除首尾帧, sceneId:', scene.id);
-    } catch (err) {
-      console.error('[SceneCard] 删除首尾帧失败:', err);
-    }
-  }, [scene.id, onUpdateScene]);
-
-  // 独立删除首帧
-  const handleDeleteFirstFrame = useCallback(async () => {
-    try {
-      await fetch(`/api/storyboards/${scene.id}/media`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ firstFrameUrl: null })
-      });
-      // 更新本地状态：只清除 startFrame
-      if (onUpdateScene) {
-        onUpdateScene(scene.id, { 
-          startFrame: undefined, 
-          imageUrl: scene.endFrame || undefined
-        });
-      }
-      console.log('[SceneCard] 已删除首帧, sceneId:', scene.id);
-    } catch (err) {
-      console.error('[SceneCard] 删除首帧失败:', err);
-    }
-  }, [scene.id, scene.endFrame, onUpdateScene]);
-
-  // 独立删除尾帧
-  const handleDeleteLastFrame = useCallback(async () => {
-    try {
-      await fetch(`/api/storyboards/${scene.id}/media`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ lastFrameUrl: null })
-      });
-      // 更新本地状态：只清除 endFrame
-      if (onUpdateScene) {
-        onUpdateScene(scene.id, { endFrame: undefined });
-      }
-      console.log('[SceneCard] 已删除尾帧, sceneId:', scene.id);
-    } catch (err) {
-      console.error('[SceneCard] 删除尾帧失败:', err);
-    }
-  }, [scene.id, onUpdateScene]);
-
   const handleSaveDescription = async () => {
     if (isSavingDescription) {
       return;
@@ -184,58 +101,12 @@ const SceneCard: React.FC<SceneCardProps> = ({
     }
   };
 
-  // localStorage key: 按 scriptId 存储"不再提示"状态
-  const SKIP_DELETE_CONFIRM_KEY = `skipDeleteConfirm_${scriptId || 'default'}`;
-
-  const handleDeleteClick = useCallback((id: number) => {
-    const skipConfirm = localStorage.getItem(SKIP_DELETE_CONFIRM_KEY) === 'true';
-    if (skipConfirm) {
-      onDelete(id);
-    } else {
-      setShowDeleteConfirm(true);
-    }
-  }, [SKIP_DELETE_CONFIRM_KEY, onDelete]);
-
-  const handleConfirmDelete = () => {
-    if (dontAskAgain) {
-      localStorage.setItem(SKIP_DELETE_CONFIRM_KEY, 'true');
-    }
-    setShowDeleteConfirm(false);
-    setDontAskAgain(false);
-    onDelete(scene.id);
-  };
-
   // 右键菜单处理
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (onContextMenu) {
       onContextMenu(e);
-    }
-  };
-
-  // 预检：生成首尾帧前校验角色+场景字段完整性（前端本地校验）
-  const validateForFrame = async (): Promise<{ ready: boolean; blocking: boolean; message?: string }> => {
-    if (!projectId) return { ready: true, blocking: false };
-    try {
-      const result = await validateFrameReadiness(
-        projectId,
-        scene.characters || [],
-        scene.location || '',
-        scriptId || undefined,
-        scene.id
-      );
-      if (!result.ready) {
-        const msg = formatValidationMessage(result);
-        return {
-          ready: false,
-          blocking: result.blockingIssues.length > 0,
-          message: msg
-        };
-      }
-      return { ready: true, blocking: false };
-    } catch {
-      return { ready: true, blocking: false };
     }
   };
 
@@ -255,27 +126,7 @@ const SceneCard: React.FC<SceneCardProps> = ({
     }
   };
 
-  // 带预检的图片生成
-  const handleGenerateImageWithValidation = async (prompt: string) => {
-    const check = await validateForFrame();
-    if (!check.ready) {
-      if (check.blocking) {
-        // 阻止性问题：不允许继续
-        showToast(`无法生成首尾帧：${check.message}`, 'error');
-        return { success: false, error: '校验未通过' };
-      }
-      // 警告性问题：允许用户选择是否继续
-      const proceed = await confirm({
-        title: '资产不完整',
-        message: `以下资产不完整，生成效果可能不一致：\n\n${check.message}\n\n是否仍然继续生成？`,
-        type: 'warning',
-        confirmText: '继续生成'
-      });
-      if (!proceed) return { success: false, error: '用户取消' };
-    }
-    return onGenerateImage(scene.id, prompt);
-  };
-
+  // 带预检的视频生成
   const handleGenerateVideo = async () => {
     const check = await validateForVideo();
     if (!check.ready) {
@@ -486,23 +337,6 @@ const SceneCard: React.FC<SceneCardProps> = ({
                 {!onUpdateScene && scene.shotType && (
                   <ShotSizeBadge value={scene.shotType} />
                 )}
-                {/* 运镜 - 隐藏，由AI在视频提示词生成阶段自动判断 */}
-                {/* {onUpdateScene && (
-                  <div onClick={(e) => e.stopPropagation()} className="flex-shrink-0">
-                    <CameraMovementSelector
-                      value={scene.cameraMovement}
-                      onChange={async (newValue) => {
-                        onUpdateScene(scene.id, { cameraMovement: newValue });
-                      }}
-                      compact={true}
-                    />
-                  </div>
-                )}
-                {!onUpdateScene && scene.cameraMovement && (
-                  <span className="text-[10px] px-1 py-0.5 rounded bg-slate-500/15 text-slate-400 whitespace-nowrap">
-                    {CAMERA_MOVEMENT_LABELS[scene.cameraMovement] || scene.cameraMovement}
-                  </span>
-                )} */}
                 {/* 画面类型 */}
                 {onUpdateScene && (
                   <div onClick={(e) => e.stopPropagation()} className="flex-shrink-0">
@@ -604,45 +438,6 @@ const SceneCard: React.FC<SceneCardProps> = ({
         setShowVideoPreview={setShowVideoPreview}
         isModal
       />
-
-      {/* 删除确认弹窗 */}
-      <Modal isOpen={showDeleteConfirm} onOpenChange={setShowDeleteConfirm} size="sm" classNames={{ base: "pro-modal" }}>
-        <ModalContent>
-          {(onClose) => (
-            <>
-              <ModalHeader className="text-red-400">删除分镜</ModalHeader>
-              <ModalBody>
-                <p className="text-sm text-[var(--text-secondary)]">
-                  确定要删除分镜 <span className="font-bold">#{index + 1}</span> 吗？此操作不可撤销。
-                </p>
-                <p className="text-xs text-[var(--text-muted)] mt-1">
-                  仅删除分镜记录，不会影响角色和场景数据。
-                </p>
-                <Checkbox
-                  size="sm"
-                  isSelected={dontAskAgain}
-                  onValueChange={setDontAskAgain}
-                  className="mt-2"
-                >
-                  <span className="text-xs text-[var(--text-muted)]">本集不再提示</span>
-                </Checkbox>
-              </ModalBody>
-              <ModalFooter>
-                <Button variant="flat" size="sm" onPress={onClose} className="pro-btn">
-                  取消
-                </Button>
-                <Button
-                  size="sm"
-                  className="bg-red-500 text-white font-semibold hover:bg-red-600"
-                  onPress={handleConfirmDelete}
-                >
-                  确认删除
-                </Button>
-              </ModalFooter>
-            </>
-          )}
-        </ModalContent>
-      </Modal>
     </>
   );
 };

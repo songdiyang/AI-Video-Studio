@@ -18,13 +18,12 @@ import { setActiveProject, flushAll } from '../services/localStore';
 import { setLongTaskActiveProject } from '../services/longTasks';
 import { checkImportedMemories, resolveImportedMemories } from '../services/agentMemory';
 import { useConfirm } from './ConfirmContext';
-import { ProjectType, WorkbenchTab, isValidProjectType, mapLegacyProjectType } from '../types/projectTypes';
+import { ProjectType, WorkbenchTab, isValidProjectType } from '../types/projectTypes';
 import { 
   WorkbenchState, 
   createInitialWorkbenchState, 
   updateWorkbenchStateForProject,
-  saveLastActiveTab,
-  getWorkbenchTabs
+  saveLastActiveTab
 } from '../components/DynamicWorkbench/workbenchConfig';
 
 // ==================== 接口定义 ====================
@@ -127,10 +126,7 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
   const getValidProjectType = useCallback((project: Project | null): ProjectType => {
     if (!project) return 'comic_drama';
     const type = project.type;
-    if (isValidProjectType(type)) {
-      return type;
-    }
-    return mapLegacyProjectType(type);
+    return isValidProjectType(type) ? type : 'comic_drama';
   }, []);
   
   // 工作台状态

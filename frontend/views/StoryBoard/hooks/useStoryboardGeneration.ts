@@ -124,6 +124,9 @@ export function useStoryboardGeneration({
         textModel,
         appendMode: !!(options.appendMode ?? appendMode)
       };
+      // 显式携带工程归属：仅凭 scriptId 时后端需回查剧本，老剧本可能没有 project_id，
+      // 资源补齐（角色/影棚/环境/建筑/道具）会因归属为空而全部跳过。
+      if (typeof projectId === 'number' && Number.isFinite(projectId)) body.projectId = projectId;
       if (options.conflictStrategy) body.conflictStrategy = options.conflictStrategy;
       if (options.referenceScriptContent) body.referenceScriptContent = options.referenceScriptContent;
       if (options.referenceScriptTitle) body.referenceScriptTitle = options.referenceScriptTitle;
@@ -169,7 +172,7 @@ export function useStoryboardGeneration({
         throw error;
       }
     }
-  }, [scriptId, showToast, recovery]);
+  }, [scriptId, projectId, showToast, recovery]);
 
   // 计算实时进度信息
   const progress = useMemo<GenerationProgress | null>(() => {

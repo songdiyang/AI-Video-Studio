@@ -41,8 +41,7 @@ const ActivityBarSidebar: React.FC = () => {
     onCollapse: () => setLeftSidebarTab(null),
   });
 
-  // 兼容旧持久化值：projects 面板已下线，回退到创作工作台
-  const effectiveTab = leftSidebarTab === 'projects' ? 'workspace' : leftSidebarTab;
+  const effectiveTab = leftSidebarTab;
   if (!effectiveTab) {
     // 收起状态：保留 5px 缝隙，按住向右拖动即可重新展开
     return (

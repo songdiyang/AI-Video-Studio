@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState, useEffect } from 'react';
+import React, { useCallback, useRef, useEffect } from 'react';
 
 export interface LightingDirection {
   azimuth: number;   // 水平角度 (-180 ~ 180), 0 = 从正面来

@@ -115,11 +115,9 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
     open: openAssistant,
     leftPanelOpen, 
     rightPanelOpen, 
-    bottomPanelOpen,
     openLeftPanel,
     closeLeftPanel, 
-    closeRightPanel, 
-    closeBottomPanel
+    closeRightPanel
   } = useAIAssistantUI();
 
   // 项目数据
@@ -339,6 +337,7 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
     scenes, setScenes,
     imageModel: currentImageModel,
     imageAspectRatio,
+    imageResolution,
     textModel,
     videoModel: currentVideoModel,
     videoAspectRatio,
@@ -405,8 +404,9 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
       return Promise.resolve();
     }
     setIsLoadingScript(true);
-    console.log('[useStoryboardCore] 开始加载剧本内容, project:', currentProjectId, 'episode:', currentEpisode);
-    return fetch(`/api/scripts/project/${currentProjectId}/episode/${currentEpisode}`)
+    console.log('[useStoryboardCore] 开始加载剧本内容, scriptId:', currentScriptId);
+    // 按 scriptId 精确读取：同一集允许多个剧本，按 episode 取会拿到错误的那本
+    return fetch(`/api/scripts/${currentScriptId}`)
       .then(res => res.ok ? res.json() : null)
       .then(data => {
         const script = data?.script;
@@ -454,12 +454,18 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
           console.log('[useStoryboardCore] 加载项目剧本列表:', formattedScripts.length, '个剧本');
           setScripts(formattedScripts);
 
-          // 页面刷新后自动选中第一个有效剧本（解决刷新后不显示问题）
+          // 刷新后自动选中：仅当首个剧本所属集只有这一个剧本时才自动绑定；
+          // 同一集存在多个剧本时保持未绑定，等用户选择或智能体提问。
           if (formattedScripts.length > 0 && !currentScriptId) {
             const firstScript = formattedScripts[0];
-            console.log('[useStoryboardCore] 自动选中第一个剧本:', firstScript.title);
-            setCurrentScriptId(firstScript.id);
-            setCurrentEpisode(firstScript.episode_number);
+            const sameEpisode = formattedScripts.filter((s) => s.episode_number === firstScript.episode_number);
+            if (sameEpisode.length === 1) {
+              console.log('[useStoryboardCore] 自动选中唯一剧本:', firstScript.title);
+              setCurrentScriptId(firstScript.id);
+              setCurrentEpisode(firstScript.episode_number);
+            } else {
+              console.log('[useStoryboardCore] 同集存在多个剧本，暂不自动绑定，等待用户选择');
+            }
           }
         }
       })
@@ -480,10 +486,10 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
     return () => window.removeEventListener('open-storyboard-comment', handleOpenComment as EventListener);
   }, []);
 
-  // ===== 监听剧本删除/生成事件 =====
+  // ===== 监听剧本删除/生成/修改事件 =====
   useEffect(() => {
     const handleReloadScripts = (e: CustomEvent) => {
-      const { projectId: eventProjectId, episodeNumber: eventEpisodeNumber } = e.detail || {};
+      const { projectId: eventProjectId, episodeNumber: eventEpisodeNumber, scriptId: eventScriptId } = e.detail || {};
       // 只处理当前项目的事件（如果事件未指定projectId，也执行刷新，兼容旧代码）
       if (!eventProjectId || eventProjectId === currentProjectId) {
         console.log('[useStoryboardCore] 监听到剧本刷新事件，重新加载剧本列表');
@@ -499,20 +505,28 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
               }));
               console.log('[useStoryboardCore] 剧本列表已刷新:', formattedScripts.length, '个剧本');
               setScripts(formattedScripts);
-              
-              // 如果有指定集数，自动选择该集
-              if (eventEpisodeNumber) {
-                const targetScript = formattedScripts.find((s: any) => s.episode_number === eventEpisodeNumber);
+
+              // 明确指定剧本（新建/改名/改集数）：按 id 精确选中
+              if (eventScriptId) {
+                const targetScript = formattedScripts.find((s: any) => s.id === Number(eventScriptId));
                 if (targetScript) {
-                  console.log('[useStoryboardCore] 自动选择新生成的剧本:', targetScript.title);
+                  console.log('[useStoryboardCore] 自动选择指定剧本:', targetScript.title);
                   setCurrentScriptId(targetScript.id);
                   setCurrentEpisode(targetScript.episode_number);
                 }
+              } else if (eventEpisodeNumber) {
+                // 按集数选择：该集只有唯一剧本时才自动绑定；同集多剧本交给用户/智能体选择
+                const candidates = formattedScripts.filter((s: any) => s.episode_number === eventEpisodeNumber);
+                if (candidates.length === 1) {
+                  console.log('[useStoryboardCore] 自动选择新生成的剧本:', candidates[0].title);
+                  setCurrentScriptId(candidates[0].id);
+                  setCurrentEpisode(candidates[0].episode_number);
+                }
               }
-              
+
               // 如果删除的是当前剧本，清空当前剧本
               const deletedEpisode = e.detail?.episodeNumber;
-              if (deletedEpisode && currentEpisode === deletedEpisode && !eventEpisodeNumber) {
+              if (deletedEpisode && currentEpisode === deletedEpisode && !eventEpisodeNumber && !eventScriptId) {
                 console.log('[useStoryboardCore] 删除的是当前剧本，清空选择');
                 setCurrentScriptId(null);
                 setScriptContent(null);
@@ -719,10 +733,10 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
   // ===== 新建下一集 =====
   const handleCreateNextEpisode = useCallback(async () => {
     if (!currentProjectId) { showToast('未选择项目', 'warning'); return; }
-    const currentScript = scripts.find(s => s.id === currentScriptId);
-    const title = currentScript?.title || '未命名剧本';
     const maxEp = scripts.reduce((m, s) => Math.max(m, s.episode_number || 0), 0);
     const nextEp = maxEp + 1;
+    // 新集用集数命名；沿用上一集标题会让两集同名（服务端消歧后变成「X (2)」）
+    const title = `第${nextEp}集`;
     try {
       const res = await createScriptApi({
         projectId: currentProjectId,
@@ -869,7 +883,7 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
     },
     createCharacter: (data) => createCharacter(data),
     updateCharacter: (id, fields) => updateCharacter(id, fields),
-    deleteCharacter: (id) => deleteCharacter(id),
+    deleteCharacter: (id) => deleteCharacter(id, currentProjectId),
     createLocation: (data) => createSceneAsset(data),
     updateLocation: (id, fields) => updateSceneAsset(id, fields),
     deleteLocation: (id) => deleteSceneAsset(id),
@@ -905,8 +919,8 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
 
     // AI 助手面板控制
     isAssistantOpen, toggleAssistant, openAssistant,
-    leftPanelOpen, rightPanelOpen, bottomPanelOpen,
-    openLeftPanel, closeLeftPanel, closeRightPanel, closeBottomPanel,
+    leftPanelOpen, rightPanelOpen,
+    openLeftPanel, closeLeftPanel, closeRightPanel,
 
     // 自动分镜
     autoStoryboard,

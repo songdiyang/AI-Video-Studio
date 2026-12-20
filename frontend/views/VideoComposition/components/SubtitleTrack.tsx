@@ -4,8 +4,8 @@
  */
 
 import React from 'react';
-import { Button, Input, Textarea } from '@heroui/react';
-import { Type, Plus, Trash2, Wand2 } from 'lucide-react';
+import { Button } from '@heroui/react';
+import { Wand2 } from 'lucide-react';
 import type { SubtitleItem, CompositionClip } from '../types';
 
 interface SubtitleTrackProps {
@@ -27,8 +27,6 @@ const SubtitleTrack: React.FC<SubtitleTrackProps> = ({
   totalDuration,
   zoom,
   onSelectSubtitle,
-  onUpdateSubtitle,
-  onRemoveSubtitle,
   onGenerateFromClips
 }) => {
   return (

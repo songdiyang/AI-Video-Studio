@@ -465,6 +465,18 @@ pub(crate) async fn send_vendor_request(
     headers: &std::collections::HashMap<String, String>,
     body: &Option<String>,
 ) -> Result<reqwest::Response, String> {
+    // 直连回退客户端的超时须覆盖整个响应体读取：流式响应用时远超 180s 会中途被掐断
+    send_vendor_request_with_timeout(client, method, url, headers, body, 180).await
+}
+
+pub(crate) async fn send_vendor_request_with_timeout(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    headers: &std::collections::HashMap<String, String>,
+    body: &Option<String>,
+    timeout_secs: u64,
+) -> Result<reqwest::Response, String> {
     async fn once(
         client: &reqwest::Client,
         method: reqwest::Method,
@@ -488,7 +500,7 @@ pub(crate) async fn send_vendor_request(
             let first_msg = describe_reqwest_error(&first);
             log::warn!("[ai_proxy] 默认通道失败，回退直连重试: {}", first_msg);
             let direct = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(180))
+                .timeout(std::time::Duration::from_secs(timeout_secs))
                 .no_proxy()
                 .build()
                 .map_err(|e| format!("创建直连客户端失败: {}", e))?;
@@ -519,6 +531,108 @@ pub async fn ai_proxy(req: AiProxyRequest) -> Result<AiProxyResponse, String> {
         .await
         .map_err(|e| format!("读取厂商响应失败: {}", e))?;
     Ok(AiProxyResponse { status, body })
+}
+
+/// 流式代理事件：chunk 为已解码文本片段；error 携带状态码与原始响应体，由前端统一格式化
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AiStreamEvent {
+    Chunk { text: String },
+    Error { status: u16, body: String },
+    Done,
+}
+
+/// 增量 UTF-8 解码：多字节字符可能被 chunk 边界截断，尾部不完整字节留到下一次
+fn decode_utf8_stream(pending: &mut Vec<u8>, bytes: &[u8]) -> String {
+    pending.extend_from_slice(bytes);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(s) => {
+                out.push_str(s);
+                pending.clear();
+                break;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                out.push_str(&String::from_utf8_lossy(&pending[..valid]));
+                match e.error_len() {
+                    Some(len) => {
+                        // 非法字节序列：以替换字符占位后跳过，避免后续数据全部阻塞
+                        out.push('\u{FFFD}');
+                        pending.drain(..valid + len);
+                    }
+                    None => {
+                        pending.drain(..valid);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 流式转发厂商 SSE 响应（规避 WebView CORS；支持系统代理回退）。
+/// 事件经 Channel 按序送达前端：Chunk* → Done；失败时 Error → Done。
+#[tauri::command]
+pub async fn ai_proxy_stream(
+    req: AiProxyRequest,
+    on_event: tauri::ipc::Channel<AiStreamEvent>,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+    let method = reqwest::Method::from_bytes(req.method.to_uppercase().as_bytes())
+        .map_err(|e| format!("无效请求方法: {}", e))?;
+
+    let mut resp = match send_vendor_request_with_timeout(
+        &client, method, &req.url, &req.headers, &req.body, 600,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(msg) => {
+            let _ = on_event.send(AiStreamEvent::Error { status: 0, body: msg });
+            let _ = on_event.send(AiStreamEvent::Done);
+            return Ok(());
+        }
+    };
+
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        let _ = on_event.send(AiStreamEvent::Error { status, body });
+        let _ = on_event.send(AiStreamEvent::Done);
+        return Ok(());
+    }
+
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(bytes)) => {
+                let text = decode_utf8_stream(&mut pending, &bytes);
+                if !text.is_empty()
+                    && on_event.send(AiStreamEvent::Chunk { text }).is_err()
+                {
+                    // 前端已断开（组件卸载等），终止读取
+                    return Ok(());
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let _ = on_event.send(AiStreamEvent::Error {
+                    status: 0,
+                    body: describe_reqwest_error(&e),
+                });
+                break;
+            }
+        }
+    }
+    let _ = on_event.send(AiStreamEvent::Done);
+    Ok(())
 }
 
 // ==================== 可灵 JWT（HS256，SecretKey 参与签名） ====================
@@ -682,52 +796,62 @@ fn decode_data_url(rest: &str) -> Result<(Vec<u8>, Option<String>), String> {
     Ok((bytes, ext))
 }
 
-/// 通过 reqwest 下载 http(s) 资源为字节
-async fn download_http_bytes(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
+/// 通过 reqwest 下载 http(s) 资源为字节。
+/// 建连与读响应体都纳入同一次尝试：代理可能“连上但读到一半断开”，
+/// 若只在 send() 失败时回退，会出现「视频已生成、读响应体时 error decoding response body」。
+pub(crate) async fn download_http_bytes(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
+    async fn attempt(
+        client: &reqwest::Client,
+        url: &str,
+    ) -> Result<(Vec<u8>, Option<String>), String> {
+        let resp = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| describe_reqwest_error(&e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {}", status.as_u16()));
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("读取下载内容失败: {}", describe_reqwest_error(&e)))?
+            .to_vec();
+        let ext = ext_for_mime(&ct)
+            .map(|s| s.to_string())
+            .or_else(|| guess_ext_from_url(url));
+        Ok((bytes, ext))
+    }
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|e| format!("创建下载客户端失败: {}", e))?;
-    // 与厂商请求同一套通道策略：默认（可能走代理）失败后回退直连，
-    // 否则代理端口失效时会出现「图已生成、成品却下载不下来」。
-    let resp = match client.get(url).send().await {
-        Ok(r) => r,
-        Err(first) => {
-            let first_msg = describe_reqwest_error(&first);
+    // 与厂商请求同一套通道策略：默认（可能走代理）失败后回退直连。
+    match attempt(&client, url).await {
+        Ok(v) => Ok(v),
+        Err(first_msg) => {
             log::warn!("[download] 默认通道失败，回退直连重试: {}", first_msg);
             let direct = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(180))
                 .no_proxy()
                 .build()
                 .map_err(|e| format!("创建直连下载客户端失败: {}", e))?;
-            direct.get(url).send().await.map_err(|e| {
+            attempt(&direct, url).await.map_err(|e| {
                 format!(
                     "下载失败（代理与直连均失败）：{}；直连错误: {}",
-                    first_msg,
-                    describe_reqwest_error(&e)
+                    first_msg, e
                 )
-            })?
+            })
         }
-    };
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("下载失败 HTTP {}", status.as_u16()));
     }
-    let ct = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取下载内容失败: {}", e))?
-        .to_vec();
-    let ext = ext_for_mime(&ct)
-        .map(|s| s.to_string())
-        .or_else(|| guess_ext_from_url(url));
-    Ok((bytes, ext))
 }
 
 /// 把厂商临时 URL 或 base64 data URL 落地到工程 media/ 目录。

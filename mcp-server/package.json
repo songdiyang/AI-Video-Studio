@@ -1,7 +1,7 @@
 {
   "name": "aivs-mcp",
-  "version": "1.0.0",
-  "description": "AI Video Studio 的 MCP 服务器：把本地工程（剧本/分镜/角色/道具/影棚）以 Model Context Protocol 工具开放给外部智能体（Claude Desktop / Cursor / Cline 等），自带工程快照安全网。",
+  "version": "1.1.0",
+  "description": "AI Video Studio 的 MCP 服务器：把本地工程（剧本/分镜/角色/状态/道具/影棚）以 Model Context Protocol 工具开放给外部智能体（Claude Desktop / Cursor / Cline 等），自带工程快照安全网。",
   "type": "module",
   "bin": {
     "aivs-mcp": "./server.mjs"

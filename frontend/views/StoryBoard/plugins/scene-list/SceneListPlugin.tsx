@@ -6,6 +6,7 @@
 import React from 'react';
 import SceneList from '../../SceneList';
 import { useStoryboardContext } from '../../core/StoryboardContext';
+import { toErrorMessage } from '../../../../utils/errorMessage';
 
 const SceneListPlugin: React.FC = () => {
   const {
@@ -16,11 +17,11 @@ const SceneListPlugin: React.FC = () => {
     sceneActions,
     generationActions,
     state,
-    setState,
     tasks,
     handleEpisodeSelect,
     handleStandaloneEpisodeChange,
     handleCreateNextEpisode,
+    showToast,
   } = useStoryboardContext();
 
   return (
@@ -63,12 +64,15 @@ const SceneListPlugin: React.FC = () => {
       onCreateNextEpisode={handleCreateNextEpisode}
       onUpdateEpisodeTitle={async (scriptId, title) => {
         try {
-          const { updateScriptTitle, fetchScripts } = await import('../../../../services/scripts');
+          const { updateScriptTitle } = await import('../../../../services/scripts');
           await updateScriptTitle(scriptId, title);
-          const refreshed = await fetchScripts();
-          window.dispatchEvent(new CustomEvent('scriptsRefreshed', { detail: refreshed }));
+          // 只传 projectId：核心层会重拉列表并保留当前选中；带 scriptId 会把选中切到被改名的那集
+          window.dispatchEvent(new CustomEvent('reload-scripts', {
+            detail: { projectId: state.currentProjectId },
+          }));
         } catch (err: any) {
           console.error('更新标题失败:', err);
+          showToast(toErrorMessage(err) || '更新标题失败', 'error');
         }
       }}
     />

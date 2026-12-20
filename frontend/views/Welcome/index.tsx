@@ -5,7 +5,7 @@
  *  - 品牌标题 + 设置入口
  *  - 左侧：打开工程文件夹 / 新建工程 / 打开 .jzp 工程包
  *  - 右侧：最近工程列表（名称 + 所在目录）
- *  - 新建工程：IDEA 风格对话框（模板 + 名称 + 保存位置），创建后立即打开空白工程
+ *  - 新建工程：IDEA 风格对话框（模板 + 名称；保存位置由设置统一管理），创建后立即打开空白工程
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -14,8 +14,8 @@ import {
   Button, Input, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter,
 } from '@heroui/react';
 import {
-  FolderPlus, FolderOpen, FileArchive, BookOpen, Film, PenLine, Clapperboard, Music,
-  Loader2, Download, Trash2, Settings as SettingsIcon,
+  FolderPlus, FolderOpen, FileArchive, BookOpen, Film, Music,
+  Loader2, Download, Trash2,
 } from 'lucide-react';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -68,7 +68,6 @@ const Welcome: React.FC = () => {
   // 新建工程对话框
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
-  const [location, setLocation] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -210,21 +209,11 @@ const Welcome: React.FC = () => {
     navigate('/app-tabs');
   }, [activate, currentProject, navigate, recent]);
 
-  /** 打开新建工程对话框并预填默认位置 */
-  const openCreate = async () => {
+  /** 打开新建工程对话框（保存位置统一由「设置 › 工程默认保存位置」管理，不在弹窗里选择） */
+  const openCreate = () => {
     setName('');
     setCreateError(null);
     setCreateOpen(true);
-    try {
-      setLocation(await getEffectiveProjectsRoot());
-    } catch {
-      setLocation('');
-    }
-  };
-
-  const handleBrowseLocation = async () => {
-    const dir = await selectDirectory(w.location);
-    if (dir) setLocation(dir);
   };
 
   const handleCreate = async () => {
@@ -233,10 +222,12 @@ const Welcome: React.FC = () => {
     setCreating(true);
     setCreateError(null);
     try {
+      // 落盘目录取设置里的生效位置（用户自定义优先，否则系统默认）
+      const root = await getEffectiveProjectsRoot().catch(() => '');
       const meta = await createProject({
         name: value,
         project_type: 'comic_drama',
-        parent_dir: location.trim() || null,
+        parent_dir: root.trim() || null,
       });
       setCreateOpen(false);
       // 新建空白工程 = 全新会话作用域：先清掉该作用域残留的显示缓存。
@@ -263,8 +254,6 @@ const Welcome: React.FC = () => {
   const templates = [
     { key: 'comic_drama', label: w.comicDrama, icon: Film, available: true },
     { key: 'manga', label: t.settings.about.comicWorkbench, icon: BookOpen, available: false },
-    { key: 'novel', label: t.settings.about.novelWorkbench, icon: PenLine, available: false },
-    { key: 'short_video', label: t.settings.about.shortVideoWorkbench, icon: Clapperboard, available: false },
     { key: 'music', label: t.settings.about.musicWorkbench, icon: Music, available: false },
   ];
 
@@ -467,27 +456,6 @@ const Welcome: React.FC = () => {
                           {w.renamedOnCreate.replace('{name}', renamedPreview)}
                         </p>
                       )}
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-(--text-secondary) mb-1.5">{w.location}</label>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          size="sm"
-                          variant="flat"
-                          value={location}
-                          onValueChange={setLocation}
-                          isDisabled={creating}
-                          classNames={{
-                            inputWrapper: 'bg-(--bg-input) border border-(--border-color) data-[hover=true]:bg-(--bg-input) data-[focus=true]:border-(--accent)',
-                            input: 'text-sm text-(--text-primary) placeholder:text-(--text-muted)',
-                          }}
-                        />
-                        <Button size="sm" variant="flat" isDisabled={creating} onPress={() => { void handleBrowseLocation(); }}>
-                          <FolderOpen className="w-3.5 h-3.5" />
-                          {w.browse}
-                        </Button>
-                      </div>
-                      <p className="mt-1.5 text-[11px] text-(--text-muted)">{w.locationHint}</p>
                     </div>
                     {createError && <p className="text-xs text-red-400">{createError}</p>}
                   </div>

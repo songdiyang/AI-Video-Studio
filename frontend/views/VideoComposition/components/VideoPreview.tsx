@@ -26,7 +26,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [clipTime, setClipTime] = useState(0);
-  const [clipDuration, setClipDuration] = useState(0);
+  const [, setClipDuration] = useState(0);
 
   const currentClip = clips[currentIndex] || null;
 

@@ -12,7 +12,6 @@ import { Project } from '../../services/projects';
 import { ProjectType, PROJECT_TYPES, WorkbenchTab } from '../../types/projectTypes';
 import { getIcon } from './workbenchConfig';
 import { useLanguage } from '../../contexts/LanguageContext';
-import ProjectSelector from '../ProjectSelector';
 
 
 
@@ -122,7 +121,7 @@ const DynamicWorkbench: React.FC<DynamicWorkbenchProps> = ({
   onProjectSelect,
   onCreateProject 
 }) => {
-  const { currentProject, projectType, isLoading, setCurrentProject, setIsLoading } = useWorkbench();
+  const { currentProject, projectType, isLoading } = useWorkbench();
   const { tabs, activeTab, setActiveTab } = useWorkbenchTabs();
   // 处理标签页切换
   const handleTabChange = useCallback((key: string) => {

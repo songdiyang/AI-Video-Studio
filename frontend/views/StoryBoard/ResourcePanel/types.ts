@@ -20,7 +20,6 @@ export interface Character {
   statesCount?: number;  // 状态数量
   projectId?: number;  // 所属项目ID
   gender?: 'male' | 'female' | 'unknown';  // 性别
-  useReferenceImages?: boolean;  // 是否启用参考图功能
   // 白膜/服装状态概要（来自 getByProject API 的 LEFT JOIN）
   base_model_image_url?: string;  // 白膜正面图 URL
   has_base_model_views?: boolean | number;  // 是否已生成白膜三视图
@@ -55,7 +54,6 @@ export interface CharacterState {
   // 注：服务端支持单个或数组多选；与 services/assets.ts 的 StateCategory 保持一致
   state_category?: 'daily' | 'costume' | 'time' | 'effect' | Array<'daily' | 'costume' | 'time' | 'effect'>;
   tags?: string;  // 状态标签JSON数组
-  useReferenceImages?: boolean;  // 是否启用参考图功能
 }
 
 export interface ResourceItem {

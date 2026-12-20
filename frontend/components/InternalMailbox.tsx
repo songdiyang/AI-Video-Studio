@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import ReactDOM from 'react-dom';
-import { Mail, X, Check, CheckCheck, Trash2, MessageSquare, Megaphone, Bell, ChevronLeft, ClipboardList, Clock, Flag, ExternalLink, CheckCircle, XCircle, AlertTriangle, MoveDiagonal2 } from 'lucide-react';
+import { Mail, X, CheckCheck, Trash2, MessageSquare, Megaphone, Bell, ChevronLeft, ClipboardList, Clock, Flag, ExternalLink, CheckCircle, XCircle, AlertTriangle, MoveDiagonal2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useWorkbench } from '../contexts/WorkbenchContext';
@@ -167,7 +167,6 @@ function renderLightMarkdown(text: string): React.ReactNode[] {
 }
 
 const InternalMailbox: React.FC = () => {
-  const { t } = useLanguage();
   const { currentProject } = useWorkbench();
   // 站内信是常驻宿主：任务轮询在此启动，不再依赖已移除的悬浮任务球。
   useTaskQueue();

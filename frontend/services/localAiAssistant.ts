@@ -216,11 +216,6 @@ async function locateSession(sessionId: number): Promise<{ doc: AiSessionsDoc; p
   return null;
 }
 
-async function loadScopedDoc(projectId: number | null): Promise<AiSessionsDoc> {
-  if (projectId === -1) return loadGlobalDoc();
-  return loadDoc(projectId);
-}
-
 function saveScopedDoc(doc: AiSessionsDoc, projectId: number | null): void {
   if (projectId === -1) {
     saveGlobalDoc(doc);

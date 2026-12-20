@@ -62,7 +62,7 @@ const DEDUP_MIN_CONTAIN = 6;
 
 /** 用户记忆落盘文件（应用数据目录 app_docs/ 下） */
 const USER_MEMORY_FILE = 'agent_memory_user.json';
-/** 旧版用户记忆 localStorage 键：首次读到应用文件为空时迁移；此后作为镜像备份 */
+/** 记忆 localStorage 镜像键（应用文件异常时的兜底备份；浏览器模式即主存储） */
 const USER_MEMORY_KEY = 'agent_memory_user_v1';
 /** 记忆全局开关 localStorage 键 */
 const MEMORY_FLAGS_KEY = 'agent_memory_flags_v1';
@@ -166,21 +166,6 @@ async function loadUserDoc(): Promise<MemoryDoc> {
         }
       } catch {
         // 应用文件读取/解析失败按空文档处理
-      }
-      // 旧版数据迁移：应用文件为空而 localStorage 有记忆（v1 及之前存 localStorage）
-      if (doc.memories.length === 0) {
-        try {
-          const legacy = localStorage.getItem(USER_MEMORY_KEY);
-          if (legacy) {
-            const parsed = JSON.parse(legacy) as Partial<MemoryDoc>;
-            if (Array.isArray(parsed.memories) && parsed.memories.length > 0) {
-              doc = { memories: parsed.memories };
-              await saveUserDoc(doc).catch(() => {});
-            }
-          }
-        } catch {
-          // ignore
-        }
       }
       userDocCache = doc;
       return doc;

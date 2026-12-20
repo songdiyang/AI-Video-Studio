@@ -2,8 +2,8 @@
  * 导演参数选择器组件 - 可视化选择专业术语参数
  */
 import React from 'react';
-import { Select, SelectItem, Tooltip } from '@heroui/react';
-import { Sun, Camera, Wind, Info } from 'lucide-react';
+import { Select, SelectItem } from '@heroui/react';
+import { Sun, Camera, Wind } from 'lucide-react';
 import {
   DirectorParams,
   LIGHTING_DIRECTION_OPTIONS,

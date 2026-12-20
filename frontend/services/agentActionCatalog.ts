@@ -69,6 +69,7 @@ export const AGENT_AUTO_ACTIONS: ReadonlySet<string> = new Set([
   'create_studio',
   'update_studio',
   'generate_studio_nine_grid',
+  'set_studio_scene_image',
   'create_prop',
   'update_prop',
   'generate_prop_image',
@@ -102,7 +103,7 @@ export const NO_BUTTON_ACTIONS: ReadonlySet<string> = new Set([...AGENT_AUTO_ACT
 /** 结构化回执需要落进对话的动作（toast 会消失，删除/更新必须留痕） */
 export const INLINE_RESULT_ACTIONS: ReadonlySet<string> = new Set([
   'create_character', 'update_character', 'delete_character',
-  'create_studio', 'update_studio', 'delete_studio',
+  'create_studio', 'update_studio', 'set_studio_scene_image', 'delete_studio',
   'create_location', 'update_location', 'delete_location',
   'delete_scene', 'delete_script',
   'update_scene', 'update_scene_dialogues',
@@ -150,7 +151,7 @@ export const ACTION_CONFIRM_COPY: Record<string, ActionConfirmCopy> = {
   },
   delete_base_model: {
     title: '删除角色白膜',
-    message: '白膜是角色派生状态的基础网格，删除后相关状态与镜头造型会失去参考。此操作无法撤销，但执行前会自动备份工程快照，可在 设置 › 工程设置 › 快照与恢复 中还原。',
+    message: '白膜是角色的日常形象基准（日常服饰三视图），删除后相关状态与镜头造型会失去参考。此操作无法撤销，但执行前会自动备份工程快照，可在 设置 › 工程设置 › 快照与恢复 中还原。',
     confirmText: '删除白膜',
   },
   delete_studio: {

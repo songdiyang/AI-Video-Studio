@@ -1,7 +1,7 @@
 // 项目子资源本地路由（/api/projects/:id/*）
 //
 // 忠实镜像原后端 projects 路由（backend 目录已删除）中挂在 projects 下的子资源端点，
-// 使本地工程同样具备封面、AI 设置推荐、剧本列表、小说大纲/章节、漫画、短视频能力。
+// 使本地工程同样具备封面、AI 设置推荐、剧本列表、漫画能力。
 //
 // 契约（大小写各异，逐个回放）：
 //   POST /api/projects/suggest-settings        → { suggestions:{visualStyle,visualStylePrompt,storyStyle,storyConstraints} }
@@ -9,23 +9,16 @@
 //   POST /api/projects/:id/cover               → { message, coverUrl }（camel，FormData 'cover' 二进制）
 //   POST /api/projects/:id/cover/crop          → { message, coverUrl }（{sourceUrl,crop}）
 //   GET  /api/projects/:id/scripts             → { scripts }
-//   GET/POST /api/projects/:id/novel/outlines[/:oid] / +/generate
-//   GET/POST /api/projects/:id/novel/chapters[/:cid]
 //   GET  /api/projects/:id/manga/episodes      → { episodes }
 //   GET/PUT /api/projects/:id/manga/scripts/:ep → { content }
 //   GET  /api/projects/:id/manga/pages?episode= → { pages }
-//   GET/PUT /api/projects/:id/video/script      → { content,title,duration }
-//   POST /api/projects/:id/video/script/generate → { content }
-//   GET/PUT /api/projects/:id/video/clips       → { clips }
-//   GET/PUT /api/projects/:id/video/effects     → { effects }
 //
-// manga/video 落在工程目录的 project_workspace.json；novel 复用 localNovels 的 novels.json。
+// manga 落在工程目录的 project_workspace.json。
 
 import { readDoc, writeDoc, resolveLocalPath, getActiveProjectPath, getActiveProjectId } from './localStore';
 import { jsonResponse, pickTextModel, pickImageModel, chatJson } from './localAssetShared';
 import { persistGeneratedMedia } from './localMedia';
 import { chatText, generateImage } from './localAI';
-import { loadNovelDoc, saveNovelDoc } from './localNovels';
 import { resolveScriptReferences } from './localScripts';
 import { WRITER_PRESETS, findWriterPreset, rankWritersByFit } from './writerStyle';
 import { toErrorMessage } from '../utils/errorMessage';
@@ -108,28 +101,20 @@ async function cropImageToDataUrl(sourceUrl: string, crop: { x: number; y: numbe
 
 interface WorkspaceDoc {
   manga: { episodes: any[]; scripts: Record<string, string>; pages: Record<string, any[]> };
-  video: { script: { content?: string; title?: string; duration?: number }; clips: any[]; effects: any[] };
 }
 
 const EMPTY_WORKSPACE: WorkspaceDoc = {
   manga: { episodes: [], scripts: {}, pages: {} },
-  video: { script: {}, clips: [], effects: [] },
 };
 
 async function loadWorkspace(path: string): Promise<WorkspaceDoc> {
   const raw = await readDoc<Partial<WorkspaceDoc>>(path, 'projectWorkspace', {});
   const manga = raw.manga || EMPTY_WORKSPACE.manga;
-  const video = raw.video || EMPTY_WORKSPACE.video;
   return {
     manga: {
       episodes: Array.isArray(manga.episodes) ? manga.episodes : [],
       scripts: manga.scripts && typeof manga.scripts === 'object' ? manga.scripts : {},
       pages: manga.pages && typeof manga.pages === 'object' ? manga.pages : {},
-    },
-    video: {
-      script: video.script && typeof video.script === 'object' ? video.script : {},
-      clips: Array.isArray(video.clips) ? video.clips : [],
-      effects: Array.isArray(video.effects) ? video.effects : [],
     },
   };
 }
@@ -291,144 +276,6 @@ async function handleProjectScripts(projectId: number): Promise<Response> {
   return jsonResponse({ scripts: hydrated });
 }
 
-// ==================== 小说大纲 / 章节（复用 novels.json） ====================
-
-const normKeys = (b: any) => b && typeof b === 'object' ? b : {};
-
-async function handleNovelOutlines(path: string, projectId: number, rest: string, m: string, body: any): Promise<Response | null> {
-  const doc = await loadNovelDoc(path);
-  // /generate
-  if (rest === '/generate' && m === 'POST') {
-    const model = await pickTextModel(body?.modelName);
-    const now = new Date().toISOString();
-    let generated: any = null;
-    if (model) {
-      const aiPrompt = `请为以下小说项目生成一个详细的大纲：\n\n项目描述：${body?.prompt || doc.project?.plot_summary || '暂无描述'}\n${body?.genre ? `类型：${body.genre}\n` : ''}${body?.tone ? `风格：${body.tone}\n` : ''}\n\n请生成JSON格式：\n{\n  "title": "大纲标题",\n  "content": "大纲详细内容",\n  "structure": { "acts": [ { "name": "第一幕", "summary": "内容", "chapters": ["章节1"] } ] }\n}\n只返回JSON。`;
-      try { generated = await chatJson(model, '你是专业小说策划，只输出JSON。', aiPrompt); } catch { generated = null; }
-    }
-    const outline = {
-      id: doc.nextOutlineId++,
-      project_id: projectId,
-      title: generated?.title || 'AI生成大纲',
-      content: generated?.content || '',
-      structure: generated?.structure || {},
-      is_ai_generated: 1,
-      sort_order: doc.outlines.length,
-      created_at: now,
-      updated_at: now,
-    };
-    doc.outlines.push(outline);
-    saveNovelDoc(path, doc);
-    return jsonResponse({ message: '大纲生成成功', outline, outlines: doc.outlines });
-  }
-  // 列表 / 创建
-  if (!rest) {
-    if (m === 'GET') {
-      const list = doc.outlines.slice().sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-      return jsonResponse({ outlines: list });
-    }
-    if (m === 'POST') {
-      const now = new Date().toISOString();
-      const incoming = normKeys(body);
-      const outline = {
-        ...incoming,
-        id: doc.nextOutlineId++,
-        project_id: projectId,
-        title: incoming.title || '未命名大纲',
-        content: incoming.content || '',
-        structure: incoming.structure || {},
-        created_at: incoming.created_at || now,
-        updated_at: now,
-      };
-      doc.outlines.push(outline);
-      saveNovelDoc(path, doc);
-      return jsonResponse({ message: '大纲创建成功', outline });
-    }
-    return jsonResponse({ message: 'method not allowed' }, 405);
-  }
-  // /:oid
-  const idm = rest.match(/^\/(\d+)$/);
-  if (idm) {
-    const oid = Number(idm[1]);
-    const idx = doc.outlines.findIndex((o: any) => Number(o.id) === oid);
-    if (m === 'PUT') {
-      if (idx === -1) return jsonResponse({ message: '大纲不存在' }, 404);
-      const prev = doc.outlines[idx];
-      const incoming = normKeys(body);
-      const outline = { ...prev, ...incoming, id: oid, project_id: projectId, updated_at: new Date().toISOString() };
-      doc.outlines[idx] = outline;
-      saveNovelDoc(path, doc);
-      return jsonResponse({ message: '大纲更新成功', outline });
-    }
-    if (m === 'DELETE') {
-      if (idx !== -1) doc.outlines.splice(idx, 1);
-      saveNovelDoc(path, doc);
-      return jsonResponse({ message: '大纲删除成功' });
-    }
-  }
-  return null;
-}
-
-async function handleNovelChapters(path: string, projectId: number, rest: string, m: string, body: any): Promise<Response | null> {
-  const doc = await loadNovelDoc(path);
-  if (!rest) {
-    if (m === 'GET') {
-      const list = doc.chapters.slice().sort((a: any, b: any) => (Number(a.chapter_number) || 0) - (Number(b.chapter_number) || 0));
-      return jsonResponse({ chapters: list });
-    }
-    if (m === 'POST') {
-      const now = new Date().toISOString();
-      const incoming = normKeys(body);
-      let chapterNum = incoming.chapter_number;
-      if (!chapterNum) {
-        chapterNum = doc.chapters.reduce((mx: number, c: any) => Math.max(mx, Number(c.chapter_number) || 0), 0) + 1;
-      }
-      const chapter = {
-        ...incoming,
-        id: doc.nextChapterId++,
-        project_id: projectId,
-        outline_id: incoming.outline_id ?? null,
-        chapter_number: chapterNum,
-        title: incoming.title || `第${chapterNum}章`,
-        content: incoming.content || '',
-        status: incoming.status || 'draft',
-        word_count: incoming.word_count || 0,
-        created_at: incoming.created_at || now,
-        updated_at: now,
-      };
-      doc.chapters.push(chapter);
-      saveNovelDoc(path, doc);
-      return jsonResponse({ message: '章节创建成功', chapter });
-    }
-    return jsonResponse({ message: 'method not allowed' }, 405);
-  }
-  const idm = rest.match(/^\/(\d+)$/);
-  if (idm) {
-    const cid = Number(idm[1]);
-    const idx = doc.chapters.findIndex((c: any) => Number(c.id) === cid);
-    if (m === 'PUT') {
-      if (idx === -1) return jsonResponse({ message: '章节不存在' }, 404);
-      const prev = doc.chapters[idx];
-      const incoming = normKeys(body);
-      const chapter = {
-        ...prev, ...incoming, id: cid, project_id: projectId,
-        status: incoming.status ?? prev.status ?? 'draft',
-        word_count: incoming.word_count ?? prev.word_count ?? 0,
-        updated_at: new Date().toISOString(),
-      };
-      doc.chapters[idx] = chapter;
-      saveNovelDoc(path, doc);
-      return jsonResponse({ message: '章节更新成功', chapter });
-    }
-    if (m === 'DELETE') {
-      if (idx !== -1) doc.chapters.splice(idx, 1);
-      saveNovelDoc(path, doc);
-      return jsonResponse({ message: '章节删除成功' });
-    }
-  }
-  return null;
-}
-
 // ==================== 漫画 ====================
 
 async function handleManga(path: string, rest: string, m: string, body: any): Promise<Response | null> {
@@ -459,58 +306,6 @@ async function handleManga(path: string, rest: string, m: string, body: any): Pr
   return null;
 }
 
-// ==================== 短视频 ====================
-
-async function handleVideo(path: string, projectId: number, rest: string, m: string, body: any): Promise<Response | null> {
-  const ws = await loadWorkspace(path);
-  if (rest === '/script') {
-    if (m === 'GET') return jsonResponse({ content: ws.video.script.content || '', title: ws.video.script.title || '', duration: ws.video.script.duration || 60 });
-    if (m === 'PUT') {
-      ws.video.script = { ...ws.video.script, content: body?.content ?? ws.video.script.content, title: body?.title ?? ws.video.script.title, duration: body?.duration ?? ws.video.script.duration };
-      saveWorkspace(path, ws);
-      return jsonResponse({ message: '保存成功' });
-    }
-  }
-  if (rest === '/script/generate' && m === 'POST') {
-    const title = body?.title || '';
-    const duration = body?.duration || 60;
-    const model = await pickTextModel(body?.modelName);
-    let content = '';
-    if (model) {
-      const prompt = `请为主题「${title}」生成一个时长约 ${duration} 秒的短视频脚本，包含开场、正文、结尾三段，每段给出画面描述与旁白/字幕。直接输出脚本正文。`;
-      try {
-        const r = await chatText({ model, temperature: 0.7, messages: [{ role: 'user', content: prompt }] });
-        content = r.content || '';
-      } catch {
-        content = '';
-      }
-    }
-    if (!content) {
-      content = `【短视频脚本】${title}\n时长：${duration}秒\n\n=== 开场 (0-5秒) ===\n画面：开场画面描述\n旁白/字幕：开场语\n\n=== 正文 (5-${duration - 10}秒) ===\n画面：主要内容画面\n旁白/字幕：主要内容解说\n\n=== 结尾 (${duration - 10}-${duration}秒) ===\n画面：结束画面\n旁白/字幕：结束语/行动号召`;
-    }
-    ws.video.script = { ...ws.video.script, content, title: ws.video.script.title || title, duration };
-    saveWorkspace(path, ws);
-    return jsonResponse({ content });
-  }
-  if (rest === '/clips') {
-    if (m === 'GET') return jsonResponse({ clips: ws.video.clips });
-    if (m === 'PUT') {
-      ws.video.clips = Array.isArray(body?.clips) ? body.clips : [];
-      saveWorkspace(path, ws);
-      return jsonResponse({ message: '保存成功' });
-    }
-  }
-  if (rest === '/effects') {
-    if (m === 'GET') return jsonResponse({ effects: ws.video.effects });
-    if (m === 'PUT') {
-      ws.video.effects = Array.isArray(body?.effects) ? body.effects : [];
-      saveWorkspace(path, ws);
-      return jsonResponse({ message: '保存成功' });
-    }
-  }
-  return null;
-}
-
 // ==================== 路由入口 ====================
 
 export async function routeProjectsSub(url: URL, method: string, body: any): Promise<Response | null> {
@@ -535,15 +330,8 @@ export async function routeProjectsSub(url: URL, method: string, body: any): Pro
     const path = await resolvePath(projectId);
     if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
 
-    if (sub.startsWith('/novel/outlines')) return handleNovelOutlines(path, projectId, sub.slice('/novel/outlines'.length), m, body || {});
-    if (sub.startsWith('/novel/chapters')) return handleNovelChapters(path, projectId, sub.slice('/novel/chapters'.length), m, body || {});
-
     if (sub.startsWith('/manga')) {
       const res = await handleManga(path, sub.slice('/manga'.length), m, body || {});
-      if (res) return res;
-    }
-    if (sub.startsWith('/video')) {
-      const res = await handleVideo(path, projectId, sub.slice('/video'.length), m, body || {});
       if (res) return res;
     }
     return null;

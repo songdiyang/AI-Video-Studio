@@ -9,7 +9,7 @@ import SketchFramesPanel from './SketchFramesPanel';
 import { startWorkflow, getWorkflowStatus } from '../../../hooks/useWorkflow';
 import { filterModelsForTaskSlot } from '../../../utils/modelCapabilities';
 import DropdownSelect from '../../../components/ui/DropdownSelect';
-import { normalizeSceneDialogues, matchSpeaker } from '../../../services/sceneDialogues';
+import { normalizeSceneDialogues, matchSpeaker, findSpeakerPrefixes } from '../../../services/sceneDialogues';
 import type { EditorSaveStatus, EditorSessionHandle } from '../../../components/ContentEditorPanel';
 import { toErrorMessage } from '../../../utils/errorMessage';
 
@@ -18,8 +18,6 @@ interface PromptVersion {
   is_current: boolean; source: 'manual' | 'ai'; created_by_name?: string; created_at: string;
 }
 interface DialogueLine { character: string; line: string }
-/** 行内残留的「名字：」前缀（台词应一行一人，名字只放 character；长度与 sceneDialogues 同口径） */
-const SPEAKER_IN_LINE_RE = /[\u4e00-\u9fa5A-Za-z0-9·_]{1,6}\s*[:：]/;
 export type PromptField = 'content' | 'first' | 'last' | 'video';
 export interface DialogEditorProps {
   storyboardId: number;
@@ -216,6 +214,7 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelWait = useRef<(() => void) | null>(null);
   const [preOptimizeText, setPreOptimizeText] = useState<{ field: keyof DraftValues; text: string } | null>(null);
+  const [focusLine, setFocusLine] = useState<number | null>(null);
   const getCharacterNames = () => sceneCharacters.map(c => typeof c === 'string' ? c : c.name);
   const names = getCharacterNames();
   const incoming: DraftValues = {
@@ -263,7 +262,7 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
   // 字符数不统计参考图占位符，避免长度虚高
   const charCount = promptText.replace(/\[参考图:ref-\d+\]/g, '').length;
 
-  useEffect(() => { session.sync(incoming); }, [JSON.stringify(incoming)]);
+  useEffect(() => { session.sync(incoming); setFocusLine(null); }, [JSON.stringify(incoming)]);
   useEffect(() => { props.onStatusChange?.(session.status); }, [session.status, props.onStatusChange]);
   const flush = useCallback(async () => {
     if (composing.current) { showToast('请先完成当前文字输入', 'warning'); return false; }
@@ -509,7 +508,13 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
     return result;
   };
   const formatVersionTime = (date: string) => new Date(date).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const handleAddDialogueLine = (character = names[0] || '') => session.update('dialogues', [...session.values.dialogues, { character, line: '' }]);
+  /** 新增行沿用上一行说话人，连续写对白时少一次选择；空列表回退第一个出场角色。 */
+  const handleAddDialogueLine = (character?: string) => {
+    const lines = session.values.dialogues;
+    const speaker = character ?? lines[lines.length - 1]?.character ?? names[0] ?? '';
+    session.update('dialogues', [...lines, { character: speaker, line: '' }]);
+    setFocusLine(lines.length);
+  };
   /** 统一台词列表（角色行 + 常驻画外音行）：编辑后按说话人拆回 dialogues 与 voiceover 两个字段 */
   const handleUpdateLine = (index: number, key: 'character' | 'line', value: string) => {
     const unified = [...session.values.dialogues, { character: NARRATOR_SPEAKER, line: session.values.voiceover }]
@@ -522,15 +527,18 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
     if (index >= session.values.dialogues.length) { session.update('voiceover', ''); return; }
     session.update('dialogues', session.values.dialogues.filter((_, i) => i !== index));
   };
-  /** 一行一个说话人校验：缺说话人 / 行内仍混多人 / 说话人不在出场角色里 */
+  /** 一行一个说话人校验：缺说话人 / 行内仍带「名字：」前缀 / 混入多个说话人 / 说话人不在出场角色里 */
   const dialogueIssues = (list: DialogueLine[]) => {
     const spoken = list.filter((d) => String(d.line || '').trim());
     const noSpeaker = spoken.filter((d) => !String(d.character || '').trim()).length;
-    const mixed = spoken.filter((d) => SPEAKER_IN_LINE_RE.test(String(d.line || ''))).length;
+    // 与拆分同口径：只认句首/句读后的「名字：」，正文中间的冒号（他转身告诉我：…）不误报
+    const prefixes = spoken.map((d) => findSpeakerPrefixes(String(d.line || '')).length);
+    const prefixed = prefixes.filter((n) => n > 0).length;
+    const mixed = prefixes.filter((n) => n > 1).length;
     const unknown = names.length
       ? [...new Set(spoken.map((d) => String(d.character || '').trim()).filter((c) => !!c && !names.includes(matchSpeaker(c, names))))]
       : [];
-    return { noSpeaker, mixed, unknown };
+    return { noSpeaker, prefixed, mixed, unknown };
   };
   /** 手动拆行：把现有台词按「名字：」前缀重新切分并归位说话人（空行会被丢弃） */
   const handleResplitDialogues = () => {
@@ -572,6 +580,11 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
           el.style.height = 'auto';
           el.style.height = `${Math.min(el.scrollHeight + 2, 122)}px`;
         };
+        // 新增行后把焦点直接放进新台词框，少一次点击
+        const lineRef = (idx: number) => (el: HTMLTextAreaElement | null) => {
+          autoGrow(el);
+          if (el && focusLine === idx) { el.focus(); setFocusLine(null); }
+        };
         // 说话人列：定宽，画外音行是固定标签（不可编辑），角色行用下拉或手填
         const speakerControl = (dl: { character: string }, idx: number, isNarrator: boolean) => {
           if (isNarrator) return <span title="画外音（旁白）：无画面主体，生成视频时写作 画外音{…}" className="inline-flex items-center justify-center h-[30px] w-full rounded-md border border-dashed border-[var(--border-color)] text-[11px] text-[var(--text-muted)]">画外音</span>;
@@ -587,14 +600,15 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
           </div>
           {(() => {
             const iss = dialogueIssues(values.dialogues);
-            if (!iss.noSpeaker && !iss.mixed && !iss.unknown.length) return null;
+            if (!iss.noSpeaker && !iss.prefixed && !iss.unknown.length) return null;
             const bits: string[] = [];
             if (iss.noSpeaker) bits.push(`${iss.noSpeaker} 行未指定说话人`);
-            if (iss.mixed) bits.push(`${iss.mixed} 行里混了多个「名字：」`);
+            if (iss.prefixed) bits.push(`${iss.prefixed} 行仍带「名字：」前缀`);
+            if (iss.mixed) bits.push(`${iss.mixed} 行混入了多个说话人`);
             if (iss.unknown.length) bits.push(`说话人不在出场角色：${iss.unknown.join('、')}`);
             return <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-[11px] text-amber-500 space-y-1.5">
               <div className="flex items-start gap-1"><AlertTriangle size={12} className="mt-0.5 shrink-0" /><span>台词校验：{bits.join('；')}。一行只能一个说话人，否则写进视频提示词时台词会归属到错的角色。</span></div>
-              {iss.noSpeaker + iss.mixed + iss.unknown.length > 0 && <button type="button" className={buttonClass} onClick={handleResplitDialogues}><RotateCcw size={12} />按说话人自动拆行</button>}
+              {iss.noSpeaker + iss.prefixed + iss.unknown.length > 0 && <button type="button" className={buttonClass} onClick={handleResplitDialogues}><RotateCcw size={12} />按说话人自动拆行</button>}
             </div>;
           })()}
           <div className="space-y-1.5">
@@ -603,10 +617,10 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
               return <div key={idx} className="space-y-1 min-w-0">
                 <div className="flex items-start gap-1.5 min-w-0">
                   <div className="w-24 shrink-0">{speakerControl(dl, idx, isNarrator)}</div>
-                  <textarea data-slot="dialogue-line" ref={autoGrow} aria-label={`第${idx + 1}行台词`} value={dl.line} onChange={e => handleUpdateLine(idx, 'line', e.target.value)} placeholder={isNarrator ? '输入旁白内容...' : '输入台词内容...'} rows={1} className={`${lineControlClass} flex-1 px-2.5 py-[5px] leading-[18px] text-[13px] resize-none overflow-y-auto`} />
+                  <textarea data-slot="dialogue-line" ref={lineRef(idx)} aria-label={`第${idx + 1}行台词`} value={dl.line} onChange={e => { handleUpdateLine(idx, 'line', e.target.value); autoGrow(e.currentTarget); }} placeholder={isNarrator ? '输入旁白内容...' : '输入台词内容...'} rows={1} className={`${lineControlClass} flex-1 px-2.5 py-[5px] leading-[18px] text-[13px] resize-none overflow-y-auto`} />
                   {!isNarrator && <button className="inline-flex items-center justify-center h-[30px] w-6 shrink-0 rounded-md text-red-400/75 hover:text-red-400 hover:bg-red-500/10 transition-colors" onClick={() => handleRemoveLine(idx)} title="删除此行台词" aria-label={`删除第${idx + 1}行台词`}><XIcon size={13} /></button>}
                 </div>
-                {!isNarrator && SPEAKER_IN_LINE_RE.test(String(dl.line || '')) && <div className="text-[10px] text-amber-500/80 pl-[102px]">行内疑似带了「名字：」前缀，可用「按说话人自动拆行」处理</div>}
+                {!isNarrator && findSpeakerPrefixes(String(dl.line || '')).length > 0 && <div className="text-[10px] text-amber-500/80 pl-[102px]">行内带了「名字：」前缀，可用「按说话人自动拆行」处理</div>}
               </div>;
             })}
           </div>

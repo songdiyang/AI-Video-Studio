@@ -4,7 +4,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Button, Progress } from '@heroui/react';
-import { Download, Trash2, RotateCcw, ChevronUp, ChevronDown, Bug, CheckCircle2, XCircle, Settings2, Mic } from 'lucide-react';
+import { Download, Trash2, RotateCcw, ChevronDown, Bug, CheckCircle2, XCircle, Settings2, Mic } from 'lucide-react';
 import type { ExportProgress, ExportOptions } from '../types';
 import ExportSettingsPanel from './ExportSettingsPanel';
 

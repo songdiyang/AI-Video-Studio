@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Button } from '@heroui/react';
-import { Wand2, X, RotateCcw, Sparkles, Compass, Maximize2, Camera, Pencil, Check } from 'lucide-react';
+import { Wand2, X, Sparkles, Maximize2, Camera, Pencil, Check } from 'lucide-react';
 import TrackballWidget, { Rotation } from './TrackballWidget';
 import LightingWidget, { LightingDirection } from './LightingWidget';
 import Scene3DViewer, { SceneCamera, SceneLighting } from './Scene3DViewer';
@@ -207,30 +207,6 @@ const MagicSpacePanel: React.FC<MagicSpacePanelProps> = ({
     setExpandMode('expand');
     onCancel();
   }, [onCancel]);
-
-  const handleReset = useCallback(() => {
-    if (activeMode === 'camera') {
-      setRotation({ x: 0, y: 0, z: 0 });
-      setLighting({ azimuth: 45, elevation: 30 });
-      setSceneCamera({ x: 15, y: 30, z: 0 });
-      setSceneLighting({ azimuth: 45, elevation: 45 });
-    } else if (activeMode === 'expand') {
-      expandCanvasRef.current?.resetCanvas();
-      setZoomLevel(1);
-      setImageOffset({ x: 0, y: 0 });
-      setExpandMode('expand');
-    } else if (activeMode === 'sketch') {
-      sketchCanvasRef.current?.resetCanvas();
-    } else {
-      paintCanvasRef.current?.resetCanvas();
-    }
-  }, [activeMode]);
-
-  const axisConfigs = [
-    { axis: 'x' as const, label: 'X', color: '#ef4444', title: '俯仰' },
-    { axis: 'y' as const, label: 'Y', color: '#22c55e', title: '偏航' },
-    { axis: 'z' as const, label: 'Z', color: '#3b82f6', title: '翻滚' },
-  ];
 
   const canGenerate = activeMode === 'camera' || activeMode === 'expand' || (activeMode === 'paint' && strokeCount > 0) || (activeMode === 'sketch' && sketchElementCount > 0);
 

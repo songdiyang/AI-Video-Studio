@@ -9,7 +9,6 @@
  */
 import { readDoc, writeDoc } from './localStore';
 import { loadRestDoc, resolvePath, jsonResponse } from './localAssetShared';
-import { migrateScenesToStudios } from './localStudios';
 import { deriveCharacterReadinessFields } from './sceneReadiness';
 import type { ResourceCategoryConfig, ResourceTypeKey } from '../types/resourceLibrary';
 
@@ -22,9 +21,6 @@ const DEFAULT_CATEGORIES: ResourceCategoryConfig = {
   enabledTypes: ['characters', 'locations', 'environments', 'buildings', 'props'],
   customCategories: [],
 };
-
-/** 旧版默认三分类（升级识别用） */
-const LEGACY_DEFAULT_TYPES = ['characters', 'locations', 'props'];
 
 function normalizeCategories(raw: any): ResourceCategoryConfig {
   const enabledTypes = Array.isArray(raw?.enabledTypes)
@@ -45,12 +41,6 @@ function normalizeCategories(raw: any): ResourceCategoryConfig {
   if (enabledTypes.length === 0 && customCategories.length === 0) {
     return { ...DEFAULT_CATEGORIES, enabledTypes: [...DEFAULT_CATEGORIES.enabledTypes] };
   }
-  // 存量工程一次性升级：落盘的还是旧版默认三分类时，换为含环境/建筑的新默认；
-  // 用户自定义过分类（内容或顺序不同、有自定义分组）则保持原样。
-  if (customCategories.length === 0 && enabledTypes.length === LEGACY_DEFAULT_TYPES.length
-    && enabledTypes.every((t, i) => t === LEGACY_DEFAULT_TYPES[i])) {
-    return { ...DEFAULT_CATEGORIES, enabledTypes: [...DEFAULT_CATEGORIES.enabledTypes] };
-  }
   return { enabledTypes, customCategories };
 }
 
@@ -61,29 +51,13 @@ function propItems(doc: any): any[] {
 }
 
 /**
- * 读取工程级分类配置；兼容一次性迁移旧的全局 localStorage 配置。
- * 迁移完成后删除旧键，分类配置从此只存在于工程文档。
+ * 读取工程级分类配置（只存在于工程文档）。
  */
 async function loadCategories(path: string): Promise<ResourceCategoryConfig> {
   const stored = await readDoc<any>(path, 'resourceCategories', null);
   if (stored && (Array.isArray(stored.enabledTypes) || Array.isArray(stored.customCategories))) {
     return normalizeCategories(stored);
   }
-
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const legacy = localStorage.getItem('resource_categories_v1');
-      if (legacy) {
-        const migrated = normalizeCategories(JSON.parse(legacy));
-        writeDoc(path, 'resourceCategories', migrated);
-        localStorage.removeItem('resource_categories_v1');
-        return migrated;
-      }
-    }
-  } catch {
-    /* 旧配置损坏时直接使用默认分类 */
-  }
-
   return normalizeCategories(null);
 }
 
@@ -103,8 +77,6 @@ export async function routeResourceLibrary(
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
 
   if (pathname === '/api/resource-library' && m === 'GET') {
-    // 影棚自愈迁移：读取前把历史 scenes 影棚并入 studios，保证资源面板与分镜看到同一份影棚
-    await migrateScenesToStudios(path);
     const [characters, studios, propsDoc, environments, buildings, costumes, categories] = await Promise.all([
       loadRestDoc(path, 'characters'),
       loadRestDoc(path, 'studios'),

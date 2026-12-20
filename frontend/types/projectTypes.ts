@@ -3,7 +3,7 @@
  * 定义所有项目类型及其工作台配置
  */
 
-import { LucideIcon } from 'lucide-react';
+
 
 // ==================== 视觉风格分类 ====================
 
@@ -55,14 +55,6 @@ export const BODY_PROPORTION_PRESETS: Record<BodyProportionRatio, {
   h8:   { code: 'h8',   name: '超模比例', nameEn: 'Supermodel', ratio: '8', description: '8头身',   descriptionEn: '8 heads' },
 };
 
-/**
- * 根据已有 visualStyle 推断 styleCategory（向后兼容）
- */
-export function inferStyleCategory(visualStyle: string): StyleCategory {
-  if (VISUAL_STYLE_BY_CATEGORY.live_action.includes(visualStyle)) return 'live_action';
-  return 'anime';
-}
-
 // ==================== 拍摄视角 ====================
 
 /**
@@ -102,9 +94,9 @@ export const NARRATIVE_PERSPECTIVES: Record<NarrativePerspective, {
 
 /**
  * 项目类型枚举
- * 支持漫剧、漫画、短视频、小说
+ * 产品仅保留漫剧类型
  */
-export type ProjectType = 'comic_drama' | 'manga' | 'short_video' | 'novel';
+export type ProjectType = 'comic_drama';
 
 /**
  * 项目类型元数据
@@ -124,30 +116,6 @@ export const PROJECT_TYPES: Record<ProjectType, {
     description: '基于剧本创作分镜动画的项目类型,适合制作动态漫画、有声漫画等',
     icon: 'Film',
     color: 'from-violet-500 to-purple-600',
-  },
-  manga: {
-    code: 'manga',
-    name: '漫画',
-    nameEn: 'Manga',
-    description: '创作漫画作品,支持分镜、线稿、上色等完整流程',
-    icon: 'BookOpen',
-    color: 'from-blue-500 to-cyan-500',
-  },
-  short_video: {
-    code: 'short_video',
-    name: '短视频',
-    nameEn: 'Short Video',
-    description: '制作短视频内容,支持脚本、拍摄、剪辑等',
-    icon: 'Video',
-    color: 'from-rose-500 to-pink-500',
-  },
-  novel: {
-    code: 'novel',
-    name: '小说',
-    nameEn: 'Novel',
-    description: '创作小说作品,支持大纲、章节管理、AI 辅助写作',
-    icon: 'PenTool',
-    color: 'from-emerald-500 to-teal-500',
   },
 };
 
@@ -235,63 +203,6 @@ export function isValidProjectType(type: string): type is ProjectType {
   return type in PROJECT_TYPES;
 }
 
-/**
- * 获取所有项目类型列表
- */
-export function getAllProjectTypes(): ProjectType[] {
-  return Object.keys(PROJECT_TYPES) as ProjectType[];
-}
-
-/**
- * 旧类型到新类型的映射（用于数据迁移兼容）
- * 注意：项目现在仅支持漫剧类型，所有旧类型都映射到 comic_drama
- */
-export function mapLegacyProjectType(legacyType: string): ProjectType {
-  const mapping: Record<string, ProjectType> = {
-    video: 'comic_drama',
-    short_video: 'comic_drama',
-    comic: 'comic_drama',
-    script: 'comic_drama',
-    novel: 'comic_drama',
-  };
-  return mapping[legacyType] || (legacyType as ProjectType) || 'comic_drama';
-}
-
-// ==================== 小说相关类型 ====================
-
-/**
- * 小说章节
- */
-export interface NovelChapter {
-  id: number;
-  project_id: number;
-  user_id: number;
-  chapter_number: number;
-  title: string;
-  content: string;
-  word_count: number;
-  status: 'draft' | 'completed' | 'published';
-  notes?: string;
-  created_at: string;
-  updated_at: string;
-}
-
-/**
- * 小说大纲
- */
-export interface NovelOutline {
-  id: number;
-  project_id: number;
-  user_id: number;
-  outline_type: 'main' | 'character' | 'plot' | 'world';
-  title: string;
-  content: string;
-  parent_id?: number;
-  sort_order: number;
-  children?: NovelOutline[];
-  created_at: string;
-  updated_at: string;
-}
 
 // ==================== 漫画相关类型 ====================
 
@@ -336,48 +247,3 @@ export interface PanelData {
   dialogue?: string;
   description?: string;
 }
-
-// ==================== 短视频相关类型 ====================
-
-/**
- * 视频特效
- */
-export interface VideoEffect {
-  id: number;
-  project_id: number;
-  user_id: number;
-  effect_type: 'transition' | 'filter' | 'sticker' | 'text_overlay';
-  effect_name: string;
-  effect_config: Record<string, any>;
-  start_time?: number;
-  end_time?: number;
-  layer_order: number;
-  is_active: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-/**
- * 转场效果类型
- */
-export type TransitionType = 
-  | 'fade' 
-  | 'dissolve' 
-  | 'wipe' 
-  | 'slide' 
-  | 'zoom' 
-  | 'spin' 
-  | 'flip';
-
-/**
- * 滤镜类型
- */
-export type FilterType = 
-  | 'brightness' 
-  | 'contrast' 
-  | 'saturation' 
-  | 'hue' 
-  | 'blur' 
-  | 'sharpen' 
-  | 'vintage' 
-  | 'noir';

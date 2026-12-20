@@ -103,6 +103,12 @@ export interface AIAssistantStudioSummary {
   scene_count?: number;
   element_count?: number;
   nine_grid_image_url?: string;
+  /** 九宫格拆分出的 9 张单格图（行优先 1-9） */
+  nine_grid_tiles?: string[];
+  /** 已选定用于出图参考的场景图 */
+  scene_image_url?: string;
+  /** 关联环境的正面照片（供 view_image 检查与选图） */
+  environment_images?: Array<{ id?: number; name: string; image_url?: string }>;
 }
 
 /** 道具库条目（资源面板「道具」页，data/props.json） */
@@ -135,16 +141,12 @@ export interface AIAssistantUIContextValue {
   // 面板布局状态
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
-  bottomPanelOpen: boolean;
   toggleLeftPanel: () => void;
   toggleRightPanel: () => void;
-  toggleBottomPanel: () => void;
   openLeftPanel: () => void;
   openRightPanel: () => void;
-  openBottomPanel: () => void;
   closeLeftPanel: () => void;
   closeRightPanel: () => void;
-  closeBottomPanel: () => void;
 }
 
 export interface AIAssistantDataContextValue {
@@ -215,28 +217,22 @@ export const AIAssistantProvider: React.FC<AIAssistantProviderProps> = ({ childr
   // —— 面板布局状态 —— 左/右/下面板独立控制
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
-  const [bottomPanelOpen, setBottomPanelOpen] = useState(true);
 
   const leftPanelRef = useRef(leftPanelOpen);
   const rightPanelRef = useRef(rightPanelOpen);
-  const bottomPanelRef = useRef(bottomPanelOpen);
   leftPanelRef.current = leftPanelOpen;
   rightPanelRef.current = rightPanelOpen;
-  bottomPanelRef.current = bottomPanelOpen;
 
   const toggleLeftPanel = useCallback(() => setLeftPanelOpen(!leftPanelRef.current), []);
   const toggleRightPanel = useCallback(() => setRightPanelOpen(!rightPanelRef.current), []);
-  const toggleBottomPanel = useCallback(() => setBottomPanelOpen(!bottomPanelRef.current), []);
   const openLeftPanel = useCallback(() => setLeftPanelOpen(true), []);
   const openRightPanel = useCallback(() => setRightPanelOpen(true), []);
-  const openBottomPanel = useCallback(() => setBottomPanelOpen(true), []);
   const closeLeftPanel = useCallback(() => setLeftPanelOpen(false), []);
   const closeRightPanel = useCallback(() => setRightPanelOpen(false), []);
-  const closeBottomPanel = useCallback(() => setBottomPanelOpen(false), []);
 
   const uiValue = useMemo<AIAssistantUIContextValue>(
-    () => ({ isOpen, open, close, toggle, projectId, projectlessEntry, leftPanelOpen, rightPanelOpen, bottomPanelOpen, toggleLeftPanel, toggleRightPanel, toggleBottomPanel, openLeftPanel, openRightPanel, openBottomPanel, closeLeftPanel, closeRightPanel, closeBottomPanel }),
-    [isOpen, open, close, toggle, projectId, projectlessEntry, leftPanelOpen, rightPanelOpen, bottomPanelOpen, toggleLeftPanel, toggleRightPanel, toggleBottomPanel, openLeftPanel, openRightPanel, openBottomPanel, closeLeftPanel, closeRightPanel, closeBottomPanel],
+    () => ({ isOpen, open, close, toggle, projectId, projectlessEntry, leftPanelOpen, rightPanelOpen, toggleLeftPanel, toggleRightPanel, openLeftPanel, openRightPanel, closeLeftPanel, closeRightPanel }),
+    [isOpen, open, close, toggle, projectId, projectlessEntry, leftPanelOpen, rightPanelOpen, toggleLeftPanel, toggleRightPanel, openLeftPanel, openRightPanel, closeLeftPanel, closeRightPanel],
   );
 
   // —— Data 状态 —— 仅影响 AIAssistantPanel

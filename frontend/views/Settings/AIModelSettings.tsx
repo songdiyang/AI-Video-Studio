@@ -12,14 +12,15 @@ import {
 import { useToast } from '../../contexts/ToastContext';
 import {
   saveAIModelKey, listAIModelConfigs, deleteAIModelConfig,
-  updateAIModelConfigFlags, testAIModelConnection, testModelByCategory, DEFAULT_API_BASES,
+  updateAIModelConfigFlags, testAIModelConnection, testModelByCategory,
   type AIModelConfig, type ConnectionTestResult,
 } from '../../services/localApi';
 import { getViewportSize } from '../../utils/runtimeMode';
 import { toErrorMessage } from '../../utils/errorMessage';
 
 // ─── 提供商目录 ───────────────────────────────────────────────
-type ProviderCategory = 'multimodal' | 'text' | 'image' | 'video';
+// 不再单独提供「文本模型」类别：图片是艺术创作的主链路，文本能力统一由支持图像的多模态模型承担。
+type ProviderCategory = 'multimodal' | 'image' | 'video';
 
 interface ModelProvider {
   id: string;
@@ -41,7 +42,6 @@ interface ModelProvider {
 
 const CATEGORY_META: Record<ProviderCategory, { label: string; icon: React.ReactNode }> = {
   multimodal: { label: '多模态', icon: <Zap className="w-3.5 h-3.5" /> },
-  text: { label: '文本模型', icon: <MessageSquare className="w-3.5 h-3.5" /> },
   image: { label: '图片模型', icon: <ImageIcon className="w-3.5 h-3.5" /> },
   video: { label: '视频模型', icon: <Clapperboard className="w-3.5 h-3.5" /> },
 };
@@ -49,29 +49,26 @@ const CATEGORY_META: Record<ProviderCategory, { label: string; icon: React.React
 const MODEL_PROVIDERS: ModelProvider[] = [
   {
     id: 'deepseek', name: 'DeepSeek',
-    supportedCategories: ['text', 'multimodal'],
+    supportedCategories: ['multimodal'],
     modelsByCategory: {
-      // 官方现行模型名：deepseek-flash = V4.1-Flash-1017（1M 上下文，支持工具/图像理解），
-      // deepseek-v4-pro = V4-Pro-0813（更强、更贵）；旧名 deepseek-chat/reasoner 已弃用
-      text: ['deepseek-flash', 'deepseek-v4-pro'],
+      // 官方现行模型名：deepseek-flash = V4.1-Flash-1017（1M 上下文，支持工具/图像理解）；
+      // 旧名 deepseek-chat/reasoner 已弃用；纯文本模型不再提供录入入口
       multimodal: ['deepseek-flash'],
     },
     defaultApiBase: 'https://api.deepseek.com/v1', isCustom: false, color: '#4d6bfe', abbr: 'DS', logoUrl: '/providers/deepseek.svg',
   },
   {
     id: 'qwen', name: '通义千问',
-    supportedCategories: ['text', 'multimodal'],
+    supportedCategories: ['multimodal'],
     modelsByCategory: {
-      text: ['qwen-turbo', 'qwen-plus', 'qwen-max', 'qwen-long'],
       multimodal: ['qwen-vl-plus', 'qwen-vl-max'],
     },
     defaultApiBase: 'https://dashscope.aliyuncs.com/compatible-mode/v1', isCustom: false, color: '#615ced', abbr: 'QW', logoUrl: '/providers/qwen.svg',
   },
   {
     id: 'doubao', name: '火山引擎',
-    supportedCategories: ['text', 'multimodal', 'image', 'video'],
+    supportedCategories: ['multimodal', 'image', 'video'],
     modelsByCategory: {
-      text: ['doubao-seed-evolving', 'doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915', 'doubao-seed-2-1-turbo-260628'],
       multimodal: ['doubao-seed-evolving', 'doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915', 'doubao-seed-2-1-turbo-260628'],
       // 图片：官方当前推荐的 Seedream 5.0 pro / flash（旧版 5.0 lite 及 4.x 已标注即将下线，不再提供）
       image: ['doubao-seedream-5-0-pro-260628', 'doubao-seedream-5-0-flash-260915'],
@@ -80,20 +77,31 @@ const MODEL_PROVIDERS: ModelProvider[] = [
     defaultApiBase: 'https://ark.cn-beijing.volces.com/api/v3', isCustom: false, color: '#ff752d', abbr: '火山', logoUrl: '/providers/doubao.svg',
   },
   {
-    id: 'zhipu', name: '智谱 AI',
-    supportedCategories: ['text', 'multimodal'],
+    id: 'qianwenai', name: '千问 MaaS',
+    supportedCategories: ['multimodal', 'image', 'video'],
     modelsByCategory: {
-      text: ['glm-4-plus', 'glm-4-flash', 'glm-4-long'],
+      // OpenAI 兼容文本协议（/compatible-mode/v1）；全部为实测支持图像分析的模型
+      // （qwen3.7-max、deepseek-v4-pro 不支持图像，已从目录移除）
+      multimodal: ['auto', 'qwen4-max', 'qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-plus', 'qwen3.6-flash', 'qwen4-35b-a3b', 'deepseek-v4.1-flash', 'glm-5.4'],
+      // 图片/视频走网关的 DashScope 原生接口（多模态生成 / 异步视频任务）
+      image: ['qwen-image-3.0-pro', 'wan2.7-image-pro', 'wan2.7-image', 'happywan'],
+      video: ['wan3.0-video', 'happyhorse-1.1-t2v', 'happyhorse-1.1-i2v', 'happyhorse-1.1-r2v'],
+    },
+    defaultApiBase: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', isCustom: false, color: '#7c5cff', abbr: 'MAAS',
+  },
+  {
+    id: 'zhipu', name: '智谱 AI',
+    supportedCategories: ['multimodal'],
+    modelsByCategory: {
       multimodal: ['glm-4v', 'glm-4v-plus'],
     },
     defaultApiBase: 'https://open.bigmodel.cn/api/paas/v4', isCustom: false, color: '#3b82f6', abbr: 'GLM', logoUrl: '/providers/zhipu.svg',
   },
   {
     id: 'openai', name: 'OpenAI',
-    supportedCategories: ['multimodal', 'text', 'image'],
+    supportedCategories: ['multimodal', 'image'],
     modelsByCategory: {
       multimodal: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-vision-preview'],
-      text: ['gpt-4-turbo', 'gpt-3.5-turbo'],
       image: ['dall-e-3', 'dall-e-2'],
     },
     defaultApiBase: 'https://api.openai.com/v1', isCustom: false, color: '#10a37f', abbr: 'OA', logoUrl: '/providers/openai.svg',
@@ -118,7 +126,7 @@ const MODEL_PROVIDERS: ModelProvider[] = [
   },
   {
     id: 'custom', name: '自定义',
-    supportedCategories: ['text', 'multimodal', 'image', 'video'],
+    supportedCategories: ['multimodal', 'image', 'video'],
     modelsByCategory: {},
     defaultApiBase: '', isCustom: true, color: '#64748b', abbr: '自',
   },
@@ -126,17 +134,17 @@ const MODEL_PROVIDERS: ModelProvider[] = [
 
 const PROVIDER_MAP: Record<string, ModelProvider> = Object.fromEntries(MODEL_PROVIDERS.map((p) => [p.id, p]));
 
-/** 添加/编辑模型时开放选择的提供商（当前仅 DeepSeek 与火山引擎） */
-const SELECTABLE_PROVIDERS = MODEL_PROVIDERS.filter((p) => p.id === 'deepseek' || p.id === 'doubao');
+/** 添加/编辑模型时开放选择的提供商 */
+const SELECTABLE_PROVIDERS = MODEL_PROVIDERS.filter((p) => p.id === 'deepseek' || p.id === 'doubao' || p.id === 'qianwenai');
 
 const getProviderName = (id: string) => PROVIDER_MAP[id]?.name || id;
 const configKey = (c: { provider: string; model_name: string }) => `${c.provider}::${c.model_name}`;
 /** 从已有配置反推类别（编辑回填 / 卡片标签展示用） */
 const inferCategory = (c: { provider: string; model_name: string }): ProviderCategory => {
   const p = PROVIDER_MAP[c.provider];
-  if (!p) return 'text';
+  if (!p) return 'multimodal';
   const found = p.supportedCategories.find((cat) => (p.modelsByCategory[cat] ?? []).includes(c.model_name));
-  return found || p.supportedCategories[0] || 'text';
+  return found || p.supportedCategories[0] || 'multimodal';
 };
 
 // ─── 统一输入控件样式（正常/聚焦/错误/禁用仅靠边框与文字色区分） ──────
@@ -290,10 +298,18 @@ const GroupedSelect: React.FC<{
         updatePosition();
       });
     });
+    // 点击展开的瞬间 WebView 会出现极短暂的布局抖动（实测有单帧 rect 偏移近 60px），
+    // rAF 若恰好落在那一帧，弹层会被定位到错误高度并盖住触发器。等稳定后补两次校正；
+    // setPopupStyle 在数值不变时复用旧对象，不会引发重渲染风暴。
+    const settleTimers = [setTimeout(updatePosition, 80), setTimeout(updatePosition, 260)];
     
-    // 防止背景滚动
+    // 防止背景滚动；滚动条消失会改变可用宽度引起一次性重排（触发器的 rect 随之抖动），
+// 用 padding 补偿滚动条宽度，锁定前后布局保持一致。
     const originalOverflow = document.body.style.overflow;
+    const originalPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
     document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`;
     
     // rAF 节流：多次 scroll/resize 合并到每帧一次，避免平滑滚动逐帧触发重排
     let rafScroll = 0;
@@ -308,11 +324,13 @@ const GroupedSelect: React.FC<{
     window.addEventListener('resize', onScrollOrResize);
     return () => {
       cancelAnimationFrame(raf);
+      settleTimers.forEach(clearTimeout);
       if (rafScroll) cancelAnimationFrame(rafScroll);
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
       // 恢复背景滚动
       document.body.style.overflow = originalOverflow;
+      document.body.style.paddingRight = originalPaddingRight;
     };
   }, [open, updatePosition]);
 
@@ -449,6 +467,8 @@ const AIModelSettings: React.FC = () => {
   const [customModelId, setCustomModelId] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [apiBase, setApiBase] = useState('');
+  /** 文本接口协议：openai=chat/completions，anthropic=messages */
+  const [apiProtocol, setApiProtocol] = useState<'openai' | 'anthropic'>('openai');
   const [revealKey, setRevealKey] = useState(false);
   const [keyTouched, setKeyTouched] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -516,6 +536,7 @@ const AIModelSettings: React.FC = () => {
     setCustomModelId('');
     setApiKey('');
     setApiBase('');
+    setApiProtocol('openai');
     setRevealKey(false);
     setKeyTouched(false);
     setAddTestResult(null);
@@ -539,6 +560,7 @@ const AIModelSettings: React.FC = () => {
     }
     setApiKey(config.api_key || '');
     setApiBase(config.api_base || p?.defaultApiBase || '');
+    setApiProtocol(config.api_protocol === 'anthropic' ? 'anthropic' : 'openai');
     setRevealKey(false);
     setKeyTouched(false);
     setAddTestResult(null);
@@ -590,6 +612,7 @@ const AIModelSettings: React.FC = () => {
         model_name: effectiveModelId,
         api_key: apiKey.trim(),
         api_base: apiBase.trim() || undefined,
+        api_protocol: apiProtocol,
       };
       const result = await testModelByCategory(selectedCategory, config);
       setAddTestResult(result);
@@ -630,6 +653,7 @@ const AIModelSettings: React.FC = () => {
         model_name: effectiveModelId,
         api_key: apiKey.trim(),
         api_base: apiBase.trim() || undefined,
+        api_protocol: apiProtocol,
         ...(editingConfig ? { enabled: editingConfig.enabled, is_default: editingConfig.is_default } : {}),
       });
       showToast(editingConfig ? '模型已更新' : '保存成功', 'success');
@@ -958,7 +982,7 @@ const AIModelSettings: React.FC = () => {
             <div>
               <FieldLabel required step={2}>模型类型</FieldLabel>
               <div className="grid grid-cols-4 gap-2">
-                {(['multimodal', 'text', 'image', 'video'] as ProviderCategory[]).map((cat) => {
+                {(['multimodal', 'image', 'video'] as ProviderCategory[]).map((cat) => {
                   const meta = CATEGORY_META[cat];
                   const isActive = selectedCategory === cat;
                   const isSupported = !selectedProvider || availableCategories.includes(cat);
@@ -985,8 +1009,7 @@ const AIModelSettings: React.FC = () => {
               {selectedCategory && (
                 <p className="text-xs text-(--text-muted) mt-2 flex items-center gap-1">
                   <span className="w-1 h-1 rounded-full bg-(--accent)"></span>
-                  {selectedCategory === 'multimodal' && '支持文本、图像、语音等多种输入输出'}
-                  {selectedCategory === 'text' && '纯文本对话与生成'}
+                  {selectedCategory === 'multimodal' && '支持文本、图像等多种输入，必须能看图'}
                   {selectedCategory === 'image' && '文本生成图像'}
                   {selectedCategory === 'video' && '文本/图像生成视频'}
                 </p>
@@ -1081,6 +1104,27 @@ const AIModelSettings: React.FC = () => {
               />
               {apiBaseError && <FieldError>{apiBaseError}</FieldError>}
             </div>
+            )}
+
+            {/* 接口协议：仅多模态生效；图片/视频统一走厂商原生媒体接口 */}
+            {selectedCategory === 'multimodal' && (
+              <div>
+                <FieldLabel strong>接口协议</FieldLabel>
+                <div className="flex gap-2">
+                  {([['openai', 'OpenAI 兼容 · chat/completions'], ['anthropic', 'Anthropic 兼容 · messages']] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => { setApiProtocol(key); setAddTestPassed(false); setAddTestResult(null); }}
+                      className={`flex-1 h-10 rounded-lg border text-sm transition-colors ${apiProtocol === key
+                        ? 'border-(--accent) bg-(--accent)/10 text-(--accent)'
+                        : 'border-(--border-color) bg-(--bg-input) text-(--text-secondary) hover:border-(--accent)/50'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
 
             {/* 测试结果：测试已并入底部主按钮，无结果时不渲染占位区域 */}

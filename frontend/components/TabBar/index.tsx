@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, Users, UsersRound, Mountain, X, ChevronDown, Play, Box, Settings, Puzzle, Sparkles, Film } from 'lucide-react';
+import { Camera, Users, UsersRound, Mountain, X, Play, Box, Settings, Puzzle, Sparkles, Film } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
 
 export interface TabItem {

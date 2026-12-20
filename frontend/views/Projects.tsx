@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, CardBody, Button, Input, Textarea, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure, Chip, Spinner } from '@heroui/react';
 import { FolderOpen, Plus, Edit, Trash2, Search, BookOpen, Clock, Palette, Sparkles, ImagePlus, Globe, Upload, Users, Crop, ExternalLink, Settings, AppWindow } from 'lucide-react';
-import { motion } from 'framer-motion';
 import { Project, fetchProjects, createProject, updateProject, deleteProject, UserStylePreset, fetchMyStyles, createMyStyle, updateMyStyle, deleteMyStyle } from '../services/projects';
-import { ProjectType, VISUAL_STYLE_BY_CATEGORY, StyleCategory, BodyProportionRatio, BODY_PROPORTION_PRESETS, inferStyleCategory } from '../types/projectTypes';
+import { ProjectType, VISUAL_STYLE_BY_CATEGORY, StyleCategory, BodyProportionRatio, BODY_PROPORTION_PRESETS } from '../types/projectTypes';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useWorkbench } from '../contexts/WorkbenchContext';
@@ -27,7 +26,7 @@ const CARD_HEIGHT = 240;
 const Projects: React.FC = () => {
   const navigate = useNavigate();
   const { t } = useLanguage();
-  const { setCurrentProject, switchProject } = useWorkbench();
+  const { switchProject } = useWorkbench();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -274,7 +273,7 @@ const Projects: React.FC = () => {
       status: project.status,
       visualStyle: settings.visualStyle || '',
       visualStylePrompt: settings.visualStylePrompt || '',
-      styleCategory: settings.styleCategory || (settings.visualStyle ? inferStyleCategory(settings.visualStyle) : ''),
+      styleCategory: settings.styleCategory || '',
       bodyProportionRatio: settings.bodyProportionRatio || '',
       storyStyle: settings.storyStyle || '',
       storyConstraints: settings.storyConstraints || '',

@@ -10,12 +10,11 @@ const STORAGE_KEY = 'nanostory-theme';
 /** 最近一次夜间模式解析结果（'1' = 深色），供 index.html 首屏内联脚本使用，避免闪烁 */
 const NIGHT_LIGHT_CACHE_KEY = 'nanostory-night-light-dark';
 
-// 读取已保存主题；旧值 'system'（跟随系统深浅偏好）迁移为 'night-light'（跟随夜间模式）
+// 读取已保存主题
 const readStoredTheme = (): ThemeType => {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === 'dark' || saved === 'light' || saved === 'high-contrast' || saved === 'night-light') return saved;
-    if (saved === 'system') return 'night-light';
   } catch {}
   return 'dark';
 };
