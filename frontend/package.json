@@ -25,7 +25,8 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:build:windows": "tauri build --target x86_64-pc-windows-msvc",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "tauri:build:windows:nosign": "tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.no-updater.conf.json"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
