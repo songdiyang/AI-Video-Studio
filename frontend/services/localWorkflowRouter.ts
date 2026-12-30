@@ -97,13 +97,17 @@ export async function routeWorkflows(url: URL, method: string, body: any): Promi
       if (!workflowType) return jsonResponse({ message: '缺少 workflowType' }, 400);
       // 前置门禁（资产未出齐、缺提示词等）以 400 + message 返回：
       // 既避免 useWorkflow 把 5xx 当瞬时故障重试，也让阻断原因原样抵达界面与智能体回执。
-      let started: { jobId: string; tasks: any[] };
+      let started: { jobId: string; tasks: any[]; characterCheck?: unknown };
       try {
         started = await start(workflowType, projectId, params);
       } catch (err) {
         return jsonResponse({ message: toErrorMessage(err) || '任务启动失败', error: toErrorMessage(err) || '' }, 400);
       }
-      return jsonResponse({ jobId: started.jobId, tasks: started.tasks });
+      return jsonResponse({
+        jobId: started.jobId,
+        tasks: started.tasks,
+        ...(started.characterCheck ? { characterCheck: started.characterCheck } : {}),
+      });
     }
     if (m === 'GET') {
       const projectId = url.searchParams.get('projectId');

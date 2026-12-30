@@ -651,9 +651,9 @@ const Projects: React.FC = () => {
     }
   };
 
-  const handleEnterProject = (project: Project) => {
-    // 统一走 Workbench 的切换逻辑：独立窗口会绑定自身 URL，并在工程已被其它窗口打开时让位关闭
-    switchProject(project);
+  const handleEnterProject = async (project: Project) => {
+    // 统一走 Workbench 的切换逻辑：切前自动保存当前工程；独立窗口会绑定自身 URL
+    if (!(await switchProject(project))) return;
     navigate('/');
   };
 

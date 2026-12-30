@@ -2,7 +2,7 @@
  *
  * agent 循环最多 5 轮，contextPayload 却是发送瞬间的快照。循环内 create/update/delete
  * 后实体已变，若每轮仍发旧清单，模型会重复创建或误判「不存在」。这里守住刷新函数的硬约束：
- *  1) 工程级设置/记忆/写手沿用 base，不被刷新冲掉；
+ *  1) 工程级设置默认沿用 base，调用方传入最新 settings 时必须覆盖旧值；
  *  2) 实体清单以工作台实时态为准，缺省时回退 base（不致清空）；
  *  3) 剧本按最新清单截断重建，过期 RAG 片段不得残留；
  *  4) scenes / longTasks 取调用方解析的权威值。
@@ -78,4 +78,29 @@ test('scenes 与 longTasks 取调用方解析的权威值', () => {
   const out = refreshAgentContext(base, live, { scenes: resolvedScenes, longTasks: tasks, maxScriptChars: 4000 });
   assert.deepEqual(out.scenes, resolvedScenes, 'scenes 以权威解析为准（工程文档回退）');
   assert.deepEqual(out.longTasks, tasks, '长任务取最新注册表');
+});
+
+test('循环内更新工程设置后：下一轮上下文用最新 settings 覆盖旧快照', () => {
+  const base = {
+    artStyle: '',
+    artStylePrompt: '',
+    tempArtStylePrompt: '',
+    writerKey: undefined,
+    writerName: '',
+  };
+  const out = refreshAgentContext(base, {}, {
+    scenes: [],
+    longTasks: [],
+    maxScriptChars: 4000,
+    settings: {
+      artStyle: 'render-3d',
+      artStylePrompt: '3D写实渲染风',
+      writerKey: 'dazai',
+      writerName: '太宰治',
+    },
+  });
+  assert.equal(out.artStyle, 'render-3d');
+  assert.equal(out.artStylePrompt, '3D写实渲染风');
+  assert.equal(out.writerKey, 'dazai');
+  assert.equal(out.writerName, '太宰治');
 });

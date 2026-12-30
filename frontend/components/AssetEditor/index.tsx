@@ -121,7 +121,7 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
     flushRef.current = (async () => {
       if (!(await flushAsset())) return false;
       if (stateEditor.current && !(await stateEditor.current.flush())) return false;
-      // 子状态保存期间角色本体仍可输入，离开前再次排空。
+      // 子初始状态变种保存期间角色本体仍可输入，离开前再次排空。
       return flushAsset();
     })().finally(() => { flushRef.current = null; });
     return flushRef.current;
@@ -286,7 +286,7 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
     </div>;
   };
   useEffect(() => {
-    // 角色内容与状态已合并为单页；热更新或旧会话停留在旧标签时自动落到合并视图。
+    // 角色内容与初始状态变种已合并为单页；热更新或旧会话停留在旧标签时自动落到合并视图。
     if (assetType === 'character' && (activeTab === 'properties' || activeTab === 'content')) setActiveTab('states');
   }, [assetType, activeTab]);
   const tabs = assetType === 'character'
@@ -315,10 +315,10 @@ const AssetEditorSession: React.FC<AssetEditorProps> = ({ tabId, assetType, init
     : session.dirty || stateStatus === 'dirty' ? 'dirty' : session.status === 'saved' || stateStatus === 'saved' ? 'saved' : 'idle';
   const panel = <ContentEditorPanel title={formData.name || '未命名'} kind={kind}
     onTitleChange={activeTab === 'content' || (assetType === 'character' && activeTab === 'states') ? (next: string) => session.edit({ name: next }) : undefined}
-    tabs={tabs} activeTab={activeTab} onTabChange={tab => { void switchTab(tab); }} status={status} onSave={flush} actions={actions}>
+    tabs={tabs} activeTab={activeTab} onTabChange={tab => { void switchTab(tab); }} status={status} actions={actions}>
     <style>{'@container content-editor (max-width: 639px) { .resource-editor-prop-style .grid-cols-2 { grid-template-columns: minmax(0, 1fr); } }'}</style>
     {session.error && <p role="alert" className="text-danger text-xs mb-2">{session.error}；草稿已保留，可重试保存。</p>}
-    {stateStatus === 'error' && activeTab !== 'states' && <p role="alert" className="text-danger text-xs mb-2">角色状态「{stateTitle}」保存失败，草稿已保留。<Button size="sm" onPress={() => setActiveTab('states')}>查看状态草稿</Button></p>}
+    {stateStatus === 'error' && activeTab !== 'states' && <p role="alert" className="text-danger text-xs mb-2">初始状态变种「{stateTitle}」保存失败，草稿已保留。<Button size="sm" onPress={() => setActiveTab('states')}>查看初始状态变种草稿</Button></p>}
     {generationError && <p role="alert" className="text-danger text-xs mb-2">{generationError}</p>}
     {activeTab === 'content' && <div className="content-editor-fields">{field(assetType === 'script' ? 'content' : 'description', assetType === 'script' ? '剧本正文' : '描述', true)}</div>}
     {activeTab === 'properties' && renderProperties()}

@@ -35,7 +35,7 @@ interface CharacterCardProps {
 
 /**
  * 角色资源行（无头像紧凑双行）：左栏是扫读面板，头像与详情交给双击打开的
- * 资源标签页；本行只保留名称、白膜/状态指示与一行体貌摘要。
+ * 资源标签页；本行只保留名称、初始状态/初始状态变种指示与一行体貌摘要。
  */
 const CharacterCard: React.FC<CharacterCardProps> = ({
   character,
@@ -96,12 +96,12 @@ const CharacterCard: React.FC<CharacterCardProps> = ({
       return;
     }
     setIsStateDropdownOpen(true);
-    // 懒加载状态列表
+    // 懒加载初始状态变种列表
     if (!statesList) {
       setIsLoadingStates(true);
       try {
         const states = await fetchCharacterStates(character.id);
-        setStatesList(states.filter(s => !s.is_base_model)); // 只显示非白膜状态
+        setStatesList(states.filter(s => !s.is_base_model)); // 只显示初始状态变种
       } catch {
         setStatesList([]);
       } finally {
@@ -164,23 +164,23 @@ const CharacterCard: React.FC<CharacterCardProps> = ({
       onContextMenu={handleContextMenu}
     >
       <CardBody className="px-2.5 py-1.5">
-        {/* 行 1：名称 + 白膜/状态指示 + 关联分镜数 + 悬停编辑 */}
+        {/* 行 1：名称 + 初始状态/初始状态变种指示 + 关联分镜数 + 悬停编辑 */}
         <div className="flex items-center gap-1.5">
           <h4 className="min-w-0 truncate text-[13px] font-semibold text-(--text-primary)">{character.name}</h4>
           {isGenerating ? (
-            <Tooltip content="正在生成白膜三视图">
+            <Tooltip content="正在生成初始状态三视图">
               <span className="shrink-0 inline-flex">
                 <Loader2 className="h-3 w-3 animate-spin text-(--accent)" />
               </span>
             </Tooltip>
           ) : hasBaseModelViews ? (
-            <Tooltip content="白膜三视图已生成，角色体貌一致性有保障">
+            <Tooltip content="初始状态三视图已生成，角色体貌一致性有保障">
               <span className="shrink-0 h-1.5 w-1.5 rounded-full bg-amber-400/90" />
             </Tooltip>
           ) : null}
           {showStateChip && (
             <div className="relative shrink-0" ref={stateDropdownRef}>
-              <Tooltip content={statesCount > 0 ? `共 ${statesCount} 个状态 · 点击选择分镜使用的状态` : '暂无可切换的状态'}>
+              <Tooltip content={statesCount > 0 ? `共 ${statesCount} 个初始状态变种 · 点击选择分镜使用的初始状态变种` : '暂无可切换的初始状态变种'}>
                 <button
                   onClick={handleOpenStateDropdown}
                   className={`inline-flex max-w-28 items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
@@ -193,7 +193,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({
                   disabled={statesCount === 0}
                 >
                   <Shirt className="w-2.5 h-2.5 shrink-0" />
-                  <span className="truncate">{displayStateName || '选择状态'}</span>
+                  <span className="truncate">{displayStateName || '选择初始状态变种'}</span>
                   {statesCount > 0 && <ChevronDown className="w-2.5 h-2.5 shrink-0" />}
                 </button>
               </Tooltip>
@@ -203,7 +203,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({
                   {isLoadingStates ? (
                     <div className="text-xs text-[var(--text-muted)] px-2 py-2 text-center">加载中...</div>
                   ) : !statesList || statesList.length === 0 ? (
-                    <div className="text-xs text-[var(--text-muted)] px-2 py-2 text-center">暂无非白膜状态</div>
+                    <div className="text-xs text-[var(--text-muted)] px-2 py-2 text-center">暂无初始状态变种</div>
                   ) : (
                     <>
                       {storyboardState && (

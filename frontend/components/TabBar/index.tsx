@@ -1,10 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, Users, UsersRound, Mountain, X, Play, Box, Settings, Puzzle, Sparkles, Film } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Camera, Users, UsersRound, Mountain, X, Play, Box, Settings, Puzzle, Sparkles } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
+
+/** 右键菜单估算尺寸，用于贴近视口边缘时向内收敛 */
+const MENU_W = 200;
+const MENU_H = 104;
 
 export interface TabItem {
   id: string;
-  type: 'scene' | 'character' | 'location' | 'animatic' | 'asset' | 'settings' | 'extension' | 'extension-detail' | 'script-generate' | 'teams' | 'composition';
+  type: 'scene' | 'character' | 'location' | 'animatic' | 'asset' | 'settings' | 'extension' | 'extension-detail' | 'script-generate' | 'teams';
   title: string;
   sceneIndex?: number; // 分镜序号
   scriptId?: number;   // 所属集数ID（用于跨集标签页显示）
@@ -88,8 +93,6 @@ const TabBar: React.FC<TabBarProps> = ({
         return <Puzzle size={12} />;
       case 'script-generate':
         return <Sparkles size={12} />;
-      case 'composition':
-        return <Film size={12} />;
       default:
         return null;
     }
@@ -113,7 +116,10 @@ const TabBar: React.FC<TabBarProps> = ({
 
   const handleContextMenu = (e: React.MouseEvent, tabId: string) => {
     e.preventDefault();
-    setContextMenu({ x: e.clientX, y: e.clientY, tabId });
+    // 贴近视口右/下边缘时向内收敛，避免菜单溢出不可见
+    const x = Math.max(4, Math.min(e.clientX, window.innerWidth - MENU_W - 4));
+    const y = Math.max(4, Math.min(e.clientY, window.innerHeight - MENU_H - 4));
+    setContextMenu({ x, y, tabId });
   };
 
   const handleCloseOthers = () => {
@@ -251,11 +257,11 @@ const TabBar: React.FC<TabBarProps> = ({
         })}
       </div>
 
-      {/* 右键菜单 */}
-      {contextMenu && (
+      {/* 右键菜单：portal 到 body，避免被祖先 transform/filter 改变的包含块导致 fixed 定位错位 */}
+      {contextMenu && createPortal(
         <div
           ref={contextMenuRef}
-          className="fixed z-50 bg-[var(--bg-nav)] border border-[var(--border-color)] rounded-lg shadow-lg py-1 min-w-[120px]"
+          className="fixed z-[100] bg-[var(--bg-nav)] border border-[var(--border-color)] rounded-lg shadow-lg py-1 min-w-[120px]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
           <button
@@ -276,7 +282,8 @@ const TabBar: React.FC<TabBarProps> = ({
           >
             {t.frame.tabBar.closeRight}
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { History, Clock, Trash2, Check, Image, Film, X } from 'lucide-react';
 import { useConfirm } from '../../contexts/ConfirmContext';
+import { originLabel } from '../../services/frameHistoryModel';
 
 interface VersionGroup {
   batchId: string | null;
@@ -12,6 +13,7 @@ interface VersionGroup {
   isCurrent: boolean;
   createdAt: string;
   prompt: string;
+  origin?: string;
 }
 
 interface FrameHistoryPanelProps {
@@ -35,13 +37,7 @@ const FrameHistoryPanel: React.FC<FrameHistoryPanelProps> = ({
   const [versions, setVersions] = useState<VersionGroup[]>([]);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (isOpen && storyboardId) {
-      loadHistory();
-    }
-  }, [isOpen, storyboardId]);
-
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/storyboards/${storyboardId}/frame-history`);
@@ -54,7 +50,25 @@ const FrameHistoryPanel: React.FC<FrameHistoryPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  };
+  }, [storyboardId]);
+
+  useEffect(() => {
+    if (isOpen && storyboardId) {
+      void loadHistory();
+    }
+  }, [isOpen, storyboardId, loadHistory]);
+
+  // 新版本写入（出图/出视频/自动修复）或恢复/删除后实时刷新
+  useEffect(() => {
+    if (!isOpen || !storyboardId) return;
+    const onUpdated = (e: Event) => {
+      const sid = Number((e as CustomEvent).detail?.storyboardId);
+      if (Number.isFinite(sid) && sid !== Number(storyboardId)) return;
+      void loadHistory();
+    };
+    window.addEventListener('aivs:frame-history-updated', onUpdated as EventListener);
+    return () => window.removeEventListener('aivs:frame-history-updated', onUpdated as EventListener);
+  }, [isOpen, storyboardId, loadHistory]);
 
   const handleRestore = async (version: VersionGroup) => {
     if (version.isCurrent) return;
@@ -255,7 +269,14 @@ const FrameHistoryPanel: React.FC<FrameHistoryPanelProps> = ({
                       {/* 信息 */}
                       <div className="p-2">
                         <div className="flex items-center justify-between mb-1">
-                          <span className="text-xs font-medium">版本 {version.versionNumber}</span>
+                          <span className="text-xs font-medium flex items-center gap-1.5">
+                            版本 {version.versionNumber}
+                            {originLabel(version.origin) && (
+                              <span className="text-[9px] font-normal px-1 py-0.5 rounded bg-white/10 text-(--text-muted)">
+                                {originLabel(version.origin)}
+                              </span>
+                            )}
+                          </span>
                           <span className="text-[10px] text-(--text-muted)">
                             {formatTime(version.createdAt)}
                           </span>

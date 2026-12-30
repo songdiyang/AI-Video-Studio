@@ -3,7 +3,7 @@ import { motion, useInView } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { 
   Sparkles, ArrowRight, Pencil, Wand2, Film, 
-  FileText, Layout, Package, Video, Cpu,
+  FileText, Layout, Package, Cpu,
   ChevronRight
 } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -28,7 +28,6 @@ const FEATURE_ICONS = {
   storyboard: Layout,
   sketchStudio: Pencil,
   assetManager: Package,
-  videoComposer: Video,
   aiEngine: Cpu,
 };
 
@@ -38,7 +37,6 @@ const FEATURE_COLORS = {
   storyboard: 'from-cyan-500 to-blue-600',
   sketchStudio: 'from-orange-500 to-red-600',
   assetManager: 'from-emerald-500 to-teal-600',
-  videoComposer: 'from-pink-500 to-rose-600',
   aiEngine: 'from-indigo-500 to-blue-600',
 };
 
@@ -199,7 +197,7 @@ const Landing: React.FC = () => {
           </AnimatedSection>
 
           <AnimatedSection className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 design:grid-cols-3 gap-6">
-            {(['scriptStudio', 'storyboard', 'sketchStudio', 'assetManager', 'videoComposer', 'aiEngine'] as const).map((key) => {
+            {(['scriptStudio', 'storyboard', 'sketchStudio', 'assetManager', 'aiEngine'] as const).map((key) => {
               const Icon = FEATURE_ICONS[key];
               const colorClass = FEATURE_COLORS[key];
               const feature = t.landing?.features?.[key];

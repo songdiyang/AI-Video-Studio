@@ -7,7 +7,7 @@ import {
 import {
   Plus, Trash2, Star, Search, Zap, Pencil,
   Loader2, ShieldCheck, MessageSquare, Image as ImageIcon, Clapperboard, X, AlertCircle,
-  CheckCircle2, XCircle, ChevronDown, Eye, EyeOff, Check,
+  CheckCircle2, XCircle, ChevronDown, Eye, EyeOff, Check, KeyRound,
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -456,6 +456,16 @@ const AIModelSettings: React.FC = () => {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingConfig, setDeletingConfig] = useState<AIModelConfig | null>(null);
 
+  // 批量操作（勾选模型后修改密钥 / 批量删除）
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [showBatchDeleteModal, setShowBatchDeleteModal] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [showBatchKeyModal, setShowBatchKeyModal] = useState(false);
+  const [batchKey, setBatchKey] = useState('');
+  const [batchKeyReveal, setBatchKeyReveal] = useState(false);
+  const [batchKeyTouched, setBatchKeyTouched] = useState(false);
+  const [batchKeySaving, setBatchKeySaving] = useState(false);
+
   // 连接测试状态
   const [testing, setTesting] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResult>>({});
@@ -527,6 +537,133 @@ const AIModelSettings: React.FC = () => {
       (c) => getProviderName(c.provider).toLowerCase().includes(q) || c.model_name.toLowerCase().includes(q),
     );
   }, [configs, search]);
+
+  // ── 批量选择派生状态 ──────────────────────────────────────
+  const selectedConfigs = useMemo(
+    () => configs.filter((c) => selectedKeys.has(configKey(c))),
+    [configs, selectedKeys],
+  );
+  const allFilteredSelected = filteredConfigs.length > 0 && filteredConfigs.every((c) => selectedKeys.has(configKey(c)));
+  const someFilteredSelected = filteredConfigs.some((c) => selectedKeys.has(configKey(c)));
+  const batchKeyError = (() => {
+    const trimmed = batchKey.trim();
+    if (!trimmed) return batchKeyTouched ? '请填写 API Key' : '';
+    if (trimmed.length < 8) return '密钥长度过短，请检查是否完整粘贴';
+    if (/[^\x00-\xFF]/.test(trimmed)) return '密钥包含非法字符（中文或特殊符号），请重新复制';
+    return '';
+  })();
+  const canSaveBatchKey = !!batchKey.trim() && !batchKeyError && selectedConfigs.length > 0;
+
+  // 配置列表刷新后剔除已不存在的选中项，避免批量操作作用到幽灵条目
+  useEffect(() => {
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(configs.map(configKey));
+      const next = new Set([...prev].filter((k) => valid.has(k)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [configs]);
+
+  const toggleSelect = (config: AIModelConfig) => {
+    const key = configKey(config);
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) filteredConfigs.forEach((c) => next.delete(configKey(c)));
+      else filteredConfigs.forEach((c) => next.add(configKey(c)));
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelectedKeys(new Set());
+
+  const openBatchKeyModal = () => {
+    setBatchKey('');
+    setBatchKeyReveal(false);
+    setBatchKeyTouched(false);
+    setShowBatchKeyModal(true);
+  };
+
+  /** 将新密钥批量应用到所选模型（逐条保存，避免并发读改写 localStorage 丢更新） */
+  const handleBatchKeySave = async () => {
+    if (!canSaveBatchKey) {
+      setBatchKeyTouched(true);
+      return;
+    }
+    setBatchKeySaving(true);
+    const trimmed = batchKey.trim();
+    let ok = 0;
+    let fail = 0;
+    try {
+      for (const config of selectedConfigs) {
+        try {
+          await saveAIModelKey({ ...config, api_key: trimmed });
+          ok += 1;
+        } catch (error) {
+          console.error('Failed to update AI model key:', error);
+          fail += 1;
+        }
+      }
+      if (ok > 0) {
+        showToast(
+          fail > 0 ? `已更新 ${ok} 个模型的密钥，${fail} 个失败` : `已更新 ${ok} 个模型的密钥`,
+          fail > 0 ? 'warning' : 'success',
+        );
+        window.dispatchEvent(new CustomEvent('ai-models-updated'));
+      } else {
+        showToast('更新密钥失败', 'error');
+      }
+      setShowBatchKeyModal(false);
+      setBatchKey('');
+      if (fail === 0) clearSelection();
+      await loadConfigs();
+    } finally {
+      setBatchKeySaving(false);
+    }
+  };
+
+  /** 批量删除所选模型（逐条删除，删除默认模型时由服务层自动补选新默认） */
+  const handleBatchDelete = async () => {
+    const targets = selectedConfigs;
+    if (targets.length === 0) return;
+    setBatchDeleting(true);
+    let ok = 0;
+    let fail = 0;
+    try {
+      for (const config of targets) {
+        try {
+          await deleteAIModelConfig(config.provider, config.model_name);
+          ok += 1;
+        } catch (error) {
+          console.error('Failed to delete AI model config:', error);
+          fail += 1;
+        }
+      }
+      if (ok > 0) {
+        showToast(fail > 0 ? `已删除 ${ok} 个模型，${fail} 个失败` : `已删除 ${ok} 个模型`, fail > 0 ? 'warning' : 'success');
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          targets.forEach((c) => next.delete(configKey(c)));
+          return next;
+        });
+        window.dispatchEvent(new CustomEvent('ai-models-updated'));
+      } else {
+        showToast('批量删除失败', 'error');
+      }
+      setShowBatchDeleteModal(false);
+      await loadConfigs();
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
 
   const handleAdd = () => {
     setEditingConfig(null);
@@ -730,6 +867,7 @@ const AIModelSettings: React.FC = () => {
   const renderConfigRow = (config: AIModelConfig) => {
     const key = configKey(config);
     const isEnabled = config.enabled !== false;
+    const isSelected = selectedKeys.has(key);
     const result = testResults[key];
     const isTesting = testing[key];
     const category = inferCategory(config);
@@ -738,13 +876,30 @@ const AIModelSettings: React.FC = () => {
       <div
         key={key}
         className={`group relative flex items-center justify-between px-5 py-4 rounded-xl border transition-all ${
-          isEnabled 
-            ? 'bg-(--bg-card) border-(--border-color) hover:border-(--accent)/40 hover:shadow-lg' 
-            : 'bg-(--bg-card)/50 border-(--border-color)/50 opacity-60'
+          isSelected
+            ? 'bg-(--accent)/5 border-(--accent)/50 shadow-sm'
+            : isEnabled
+              ? 'bg-(--bg-card) border-(--border-color) hover:border-(--accent)/40 hover:shadow-lg'
+              : 'bg-(--bg-card)/50 border-(--border-color)/50 opacity-60'
         }`}
       >
-        {/* 左侧：状态指示器 + 模型信息 */}
+        {/* 左侧：选择框 + 状态指示器 + 模型信息 */}
         <div className="min-w-0 flex-1 flex items-center gap-3">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isSelected}
+            aria-label={`选择 ${config.model_name}`}
+            title={isSelected ? '取消选择' : '选择此模型'}
+            onClick={() => toggleSelect(config)}
+            className={`w-4 h-4 shrink-0 rounded border flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-(--accent)/40 ${
+              isSelected
+                ? 'bg-(--accent) border-(--accent) text-white'
+                : 'border-(--border-color) bg-(--bg-input) text-transparent hover:border-(--accent)'
+            }`}
+          >
+            <Check className="w-3 h-3" />
+          </button>
           {/* 状态指示器 */}
           <div className={`w-1 h-12 rounded-full shrink-0 transition-colors ${
             isEnabled ? 'bg-green-500' : 'bg-(--text-muted)/30'
@@ -908,9 +1063,58 @@ const AIModelSettings: React.FC = () => {
         </div>
       </div>
 
-      {/* 搜索 */}
+      {/* 批量操作栏 + 搜索 */}
       {configs.length > 0 && (
-        <div className="flex justify-end">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={allFilteredSelected}
+              aria-label="全选模型"
+              disabled={filteredConfigs.length === 0}
+              onClick={toggleSelectAllFiltered}
+              className={`w-4 h-4 rounded border flex items-center justify-center transition-colors focus:outline-none focus:ring-2 focus:ring-(--accent)/40 disabled:opacity-40 ${
+                allFilteredSelected
+                  ? 'bg-(--accent) border-(--accent) text-white'
+                  : someFilteredSelected
+                    ? 'bg-(--accent)/20 border-(--accent) text-(--accent)'
+                    : 'border-(--border-color) bg-(--bg-input) text-transparent hover:border-(--accent)'
+              }`}
+            >
+              {allFilteredSelected ? <Check className="w-3 h-3" /> : someFilteredSelected ? <span className="w-2 h-0.5 rounded bg-current" /> : null}
+            </button>
+            <span className="text-xs text-(--text-secondary)">全选</span>
+            {selectedKeys.size > 0 && (
+              <>
+                <span className="text-xs text-(--text-muted)">已选 {selectedKeys.size} 项</span>
+                <div className="flex items-center gap-1.5 ml-1">
+                  <Button
+                    size="sm"
+                    variant="bordered"
+                    startContent={<KeyRound className="w-3.5 h-3.5" />}
+                    onPress={openBatchKeyModal}
+                    className="h-7 min-w-0 px-2 text-xs border-(--border-color) text-(--text-primary) hover:border-(--accent)/50"
+                  >
+                    修改密钥
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="bordered"
+                    color="danger"
+                    startContent={<Trash2 className="w-3.5 h-3.5" />}
+                    onPress={() => setShowBatchDeleteModal(true)}
+                    className="h-7 min-w-0 px-2 text-xs"
+                  >
+                    批量删除
+                  </Button>
+                  <Button size="sm" variant="light" onPress={clearSelection} className="h-7 min-w-0 px-2 text-xs text-(--text-muted)">
+                    取消选择
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
           <Input
             size="sm"
             startContent={<Search className="w-4 h-4 text-(--text-muted)" />}
@@ -1186,6 +1390,92 @@ const AIModelSettings: React.FC = () => {
           <ModalFooter>
             <Button variant="light" onPress={() => setShowDeleteModal(false)}>取消</Button>
             <Button color="danger" onPress={handleDelete} startContent={<X className="w-4 h-4" />}>删除</Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      {/* 批量删除确认模态框 */}
+      <Modal isOpen={showBatchDeleteModal} onClose={() => { if (!batchDeleting) setShowBatchDeleteModal(false); }}>
+        <ModalContent>
+          <ModalHeader className="flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 text-red-500" /> 确认批量删除
+          </ModalHeader>
+          <ModalBody>
+            <p className="text-(--text-primary)">
+              确定要删除以下 <strong>{selectedConfigs.length}</strong> 个模型配置吗？
+            </p>
+            <ul className="mt-2 max-h-52 overflow-y-auto rounded-lg border border-(--border-color) divide-y divide-(--border-color)">
+              {selectedConfigs.map((c) => (
+                <li key={configKey(c)} className="px-3 py-2 text-sm text-(--text-primary) flex items-center justify-between gap-3">
+                  <span className="truncate">{c.model_name}</span>
+                  <span className="text-xs text-(--text-muted) shrink-0">{getProviderName(c.provider)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-sm text-(--text-muted) mt-2">此操作无法撤销，这些模型本地保存的密钥将被清除</p>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" isDisabled={batchDeleting} onPress={() => setShowBatchDeleteModal(false)}>取消</Button>
+            <Button color="danger" isLoading={batchDeleting} onPress={handleBatchDelete} startContent={batchDeleting ? undefined : <Trash2 className="w-4 h-4" />}>
+              {batchDeleting ? '删除中…' : `删除 ${selectedConfigs.length} 个模型`}
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      {/* 批量修改密钥模态框 */}
+      <Modal isOpen={showBatchKeyModal} onClose={() => { if (!batchKeySaving) setShowBatchKeyModal(false); }}>
+        <ModalContent>
+          <ModalHeader className="flex items-center gap-2">
+            <KeyRound className="w-5 h-5 text-(--accent)" /> 修改 API 密钥
+          </ModalHeader>
+          <ModalBody className="space-y-4">
+            <p className="text-(--text-primary)">
+              将为选中的 <strong>{selectedConfigs.length}</strong> 个模型统一设置新的 API 密钥（覆盖原密钥）：
+            </p>
+            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+              {selectedConfigs.map((c) => (
+                <span key={configKey(c)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs bg-(--bg-input) border border-(--border-color) text-(--text-primary)">
+                  <span className="text-(--text-muted)">{getProviderName(c.provider)}</span>
+                  <span className="font-medium">{c.model_name}</span>
+                </span>
+              ))}
+            </div>
+            {new Set(selectedConfigs.map((c) => c.provider)).size > 1 && (
+              <p className="flex items-start gap-1.5 text-xs text-amber-500">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                所选模型来自多个服务商，同一密钥通常只适用于同一服务商，请确认后再保存。
+              </p>
+            )}
+            <div>
+              <FieldLabel required>新的 API 密钥</FieldLabel>
+              <Input
+                type={batchKeyReveal ? 'text' : 'password'}
+                placeholder="粘贴新的 API 密钥"
+                value={batchKey}
+                onValueChange={(v) => {
+                  const cleaned = v.trimStart().replace(/[^\x00-\xFF]/g, '');
+                  setBatchKey(cleaned);
+                }}
+                onBlur={() => setBatchKeyTouched(true)}
+                isInvalid={!!batchKeyError}
+                classNames={inputClassNames}
+                endContent={
+                  <Tooltip content={batchKeyReveal ? '隐藏密钥' : '显示密钥'} placement="top">
+                    <button type="button" onClick={() => setBatchKeyReveal((v) => !v)} className="text-(--text-muted) hover:text-(--text-primary) transition-colors" aria-label="显示密钥">
+                      {batchKeyReveal ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </Tooltip>
+                }
+              />
+              {batchKeyError && <FieldError>{batchKeyError}</FieldError>}
+            </div>
+          </ModalBody>
+          <ModalFooter className="gap-3">
+            <Button variant="light" isDisabled={batchKeySaving} onPress={() => setShowBatchKeyModal(false)}>取消</Button>
+            <Button color="primary" isLoading={batchKeySaving} isDisabled={!canSaveBatchKey} onPress={handleBatchKeySave} className="min-w-[120px]">
+              {batchKeySaving ? '保存中' : `应用到 ${selectedConfigs.length} 个模型`}
+            </Button>
           </ModalFooter>
         </ModalContent>
       </Modal>

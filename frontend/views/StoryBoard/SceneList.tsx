@@ -374,7 +374,8 @@ const SceneList: React.FC<SceneListProps> = ({
           }
         }}
       >
-        {isLoading ? (
+        {/* 切集时保留上一份列表直到新数据就位，只在首次无数据时显示骨架，避免整列表闪烁 */}
+        {isLoading && scenes.length === 0 ? (
           <SceneListSkeleton />
         ) : scenes.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full py-12 gap-3">

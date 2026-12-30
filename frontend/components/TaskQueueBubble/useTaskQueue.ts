@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getWorkflowList, getWorkflowStatus, ApiError, WorkflowJob } from '../../hooks/useWorkflow';
-import { activeLongTasks, getLongTask, registerLongTask, updateLongTask, type LongTaskKind } from '../../services/longTasks';
-import { pushInternalMail } from '../../services/localMail';
+import { getWorkflowList, getWorkflowStatus, ApiError, WorkflowJob, extractWorkflowMedia } from '../../hooks/useWorkflow';
+import { activeLongTasks, activeLongTasksAll, getLongTask, registerLongTask, updateLongTask, type LongTaskKind, type LongTaskRecord } from '../../services/longTasks';
+import { pushTaskResultMail } from '../../services/localMail';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 import { debugLog } from '../../utils/debugLog';
 
@@ -47,11 +47,75 @@ function getWorkflowTitle(job: WorkflowJob): string {
   const label = /script/i.test(type) ? '剧本生成'
     : /video/i.test(type) ? '分镜视频'
       : /auto_storyboard|storyboard_split/i.test(type) ? '分镜拆分'
-        : /character/i.test(type) ? '角色状态图'
+        : /character/i.test(type) ? '初始状态变种图'
           : '生成任务';
   const params = job.input_params || {};
   const subject = params.characterName || params.sceneName || params.environmentName || params.buildingName || params.costumeName || params.title || params.name;
   return subject ? `${label} · ${subject}` : `${label} #${job.id}`;
+}
+
+/** 站内信里的工程归属：快照字段优先，缺失时回退当前工程 */
+function mailProjectOf(record: LongTaskRecord, projectId: number | null, projectName: string | null) {
+  const id = record.projectId ?? projectId;
+  return {
+    project_id: id,
+    project_name: record.projectName ?? (id === projectId ? projectName : null),
+  };
+}
+
+/** 从终态工作流记录提取进度，供长任务注册表同步 */
+function progressFromJob(job: WorkflowJob, fallback: number): number {
+  const progress = job.tasks && job.tasks.length > 0
+    ? Math.round(job.tasks.reduce((sum, task) => sum + (task.progress || 0), 0) / job.tasks.length)
+    : fallback;
+  return Math.max(0, Math.min(100, progress));
+}
+
+/** 工作流已到终态：更新注册表并写站内信（完成态附带可展示媒体） */
+function settleLongTask(
+  record: LongTaskRecord,
+  job: WorkflowJob,
+  fallbackProjectId: number | null,
+  fallbackProjectName: string | null,
+): void {
+  if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') return;
+  const terminal = job.status;
+  if (terminal !== 'completed' && terminal !== 'failed' && terminal !== 'cancelled') return;
+  const completed = terminal === 'completed';
+  const media = completed ? extractWorkflowMedia(job) : null;
+  updateLongTask(record.jobId, {
+    status: terminal,
+    progress: completed ? 100 : progressFromJob(job, record.progress),
+    current: record.total || record.current,
+    error: completed ? null : job.error_message || '任务未完成',
+  });
+  pushTaskResultMail({
+    title: record.title,
+    outcome: completed ? 'completed' : terminal === 'cancelled' ? 'cancelled' : 'failed',
+    dedupe_key: `job:${record.jobId}:${terminal}`,
+    ...mailProjectOf(record, fallbackProjectId, fallbackProjectName),
+    media_url: media?.url ?? null,
+    media_kind: media?.kind ?? null,
+    error: job.error_message || null,
+  });
+}
+
+/** 工作流记录已失效：落失败终态并通知，避免任务永远停在运行中 */
+function failMissingLongTask(
+  record: LongTaskRecord,
+  fallbackProjectId: number | null,
+  fallbackProjectName: string | null,
+): void {
+  if (record.status === 'failed') return;
+  const message = '任务记录已失效，未写入生成结果，请重新生成';
+  updateLongTask(record.jobId, { status: 'failed', error: message });
+  pushTaskResultMail({
+    title: record.title,
+    outcome: 'failed',
+    dedupe_key: `job:${record.jobId}:failed`,
+    ...mailProjectOf(record, fallbackProjectId, fallbackProjectName),
+    error: message,
+  });
 }
 
 export interface UseTaskQueueOptions {
@@ -72,6 +136,7 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
   // 任务按工程隔离：只展示/对账当前工程的任务
   const { currentProject } = useWorkbench();
   const projectId = currentProject?.id ?? null;
+  const projectName = currentProject?.name ?? null;
   const [jobs, setJobs] = useState<WorkflowJob[]>([]);
   const [loading, setLoading] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -92,6 +157,33 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
   const onJobFailedRef = useRef(onJobFailed);
   onJobFailedRef.current = onJobFailed;
 
+  // 跨工程对账：当前窗口只轮询当前工程，其它工程仍在运行的长任务也要写进同一个站内信收件箱
+  const reconcileOtherProjectTasks = useCallback(async () => {
+    const others = activeLongTasksAll().filter((task) => (task.projectId ?? null) !== (projectId ?? null));
+    for (const record of others) {
+      try {
+        const actual = await getWorkflowStatus(record.jobId);
+        if (actual.status === 'pending' || actual.status === 'running') {
+          updateLongTask(record.jobId, {
+            status: actual.status,
+            progress: progressFromJob(actual, record.progress),
+            current: actual.tasks
+              ? actual.tasks.filter((task) => task.status === 'completed' || task.status === 'failed').length
+              : actual.current_step_index ?? record.current,
+            total: actual.tasks?.length ?? actual.total_steps ?? record.total,
+            error: null,
+          });
+          continue;
+        }
+        settleLongTask(record, actual, record.projectId ?? null, record.projectName ?? null);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          failMissingLongTask(record, record.projectId ?? null, record.projectName ?? null);
+        }
+      }
+    }
+  }, [projectId]);
+
   const fetchJobs = useCallback(async (showLoading = false) => {
     // 请求去重：如果上一次请求还未返回，跳过本次
     if (isFetchingRef.current) {
@@ -109,6 +201,7 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
       if (projectId == null) {
         setJobs([]);
         isFirstLoad.current = false;
+        await reconcileOtherProjectTasks();
         return;
       }
       const data = await getWorkflowList({ status: 'pending,running,failed', projectId });
@@ -123,6 +216,7 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
           title: getWorkflowTitle(job),
           kind: getWorkflowKind(job),
           projectId,
+          projectName,
         });
         const total = job.tasks?.length ?? job.total_steps ?? 0;
         const current = job.tasks
@@ -140,11 +234,12 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
           error: failed ? job.error_message || '任务失败' : null,
         });
         if (failed && record.status !== 'failed') {
-          pushInternalMail({
-            title: `任务未完成：${record.title}`,
-            content: `「${record.title}」执行失败${job.error_message ? `：${job.error_message}` : '。'}`,
-            mail_type: 'warning',
+          pushTaskResultMail({
+            title: record.title,
+            outcome: 'failed',
             dedupe_key: `job:${job.id}:failed`,
+            ...mailProjectOf(record, projectId, projectName),
+            error: job.error_message || null,
           });
         }
       });
@@ -156,41 +251,20 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
           try {
             const actual = await getWorkflowStatus(record.jobId);
             if (actual.status === 'pending' || actual.status === 'running') {
-              const progress = actual.tasks?.length
-                ? Math.round(actual.tasks.reduce((sum, task) => sum + (task.progress || 0), 0) / actual.tasks.length)
-                : record.progress;
-              updateLongTask(record.jobId, { status: actual.status, progress, error: null });
+              updateLongTask(record.jobId, {
+                status: actual.status,
+                progress: progressFromJob(actual, record.progress),
+                error: null,
+              });
               continue;
             }
-            const terminal = actual.status;
-            const completed = terminal === 'completed';
-            updateLongTask(record.jobId, {
-              status: terminal,
-              progress: completed ? 100 : record.progress,
-              current: record.total || record.current,
-              error: completed ? null : actual.error_message || '任务未完成',
-            });
-            pushInternalMail({
-              title: completed ? `任务完成：${record.title}` : `任务未完成：${record.title}`,
-              content: completed
-                ? `「${record.title}」已完成，可以回到工作台查看结果。`
-                : `「${record.title}」${terminal === 'cancelled' ? '已取消' : '执行失败'}${actual.error_message ? `：${actual.error_message}` : '。'}`,
-              mail_type: completed ? 'system' : 'warning',
-              dedupe_key: `job:${record.jobId}:${terminal}`,
-            });
+            settleLongTask(record, actual, projectId, projectName);
           } catch (error) {
             if (!(error instanceof ApiError && error.status === 404)) {
               console.warn('[TaskQueue] 终态核验失败，保留任务等待下轮对账:', error);
               continue;
             }
-            const message = '任务记录已失效，未写入生成结果，请重新生成';
-            updateLongTask(record.jobId, { status: 'failed', error: message });
-            pushInternalMail({
-              title: `任务未完成：${record.title}`,
-              content: `「${record.title}」${message}`,
-              mail_type: 'warning',
-              dedupe_key: `job:${record.jobId}:failed`,
-            });
+            failMissingLongTask(record, projectId, projectName);
           }
         }
       }
@@ -204,24 +278,46 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
           }
         });
 
-        // 已完成的长任务：更新注册表并写站内信（中央轮询，不依赖对话卡片是否挂载）
-        completedJobIds.forEach((id) => {
+        // 已完成的长任务：核验终态、提取媒体并写站内信（中央轮询，不依赖对话卡片是否挂载）
+        for (const id of completedJobIds) {
           const record = getLongTask(id);
-          if (!record) return;
-          if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') return;
-          updateLongTask(id, {
-            status: 'completed',
-            progress: 100,
-            current: record.total || record.current,
-            error: null,
-          });
-          pushInternalMail({
-            title: `任务完成：${record.title}`,
-            content: `「${record.title}」已完成，可以回到工作台查看结果。`,
-            mail_type: 'system',
-            dedupe_key: `job:${id}:completed`,
-          });
-        });
+          if (!record) continue;
+          if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') continue;
+          let actual: WorkflowJob | null = null;
+          try {
+            actual = await getWorkflowStatus(id);
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 404) {
+              failMissingLongTask(record, projectId, projectName);
+              continue;
+            }
+            console.warn('[TaskQueue] 完成后查询结果失败，按已完成兜底:', error);
+          }
+          if (actual && (actual.status === 'pending' || actual.status === 'running')) {
+            updateLongTask(id, {
+              status: actual.status,
+              progress: progressFromJob(actual, record.progress),
+              error: null,
+            });
+            continue;
+          }
+          if (actual) {
+            settleLongTask(record, actual, projectId, projectName);
+          } else {
+            updateLongTask(id, {
+              status: 'completed',
+              progress: 100,
+              current: record.total || record.current,
+              error: null,
+            });
+            pushTaskResultMail({
+              title: record.title,
+              outcome: 'completed',
+              dedupe_key: `job:${id}:completed`,
+              ...mailProjectOf(record, projectId, projectName),
+            });
+          }
+        }
 
         // 检查是否有需要触发更新的任务完成
         const refreshJobIds = completedJobIds.filter(id => {
@@ -272,13 +368,14 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
 
       setJobs(currentJobs);
       isFirstLoad.current = false;
+      await reconcileOtherProjectTasks();
     } catch (err) {
       console.error('[TaskQueue] 获取任务列表失败:', err);
     } finally {
       setLoading(false);
       isFetchingRef.current = false;
     }
-  }, [projectId]);
+  }, [projectId, projectName, reconcileOtherProjectTasks]);
 
   // 切换工程时清空上一个工程的追踪快照，避免把别的工程的任务误判为完成/失败
   useEffect(() => {
@@ -293,8 +390,8 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
 
   // Calculate adaptive polling interval based on task states and panel visibility
   const getPollingInterval = useCallback(() => {
-    // 有智能体长任务在跑时，即使面板收起也保持较快轮询，保证完成通知及时
-    const hasTrackedLongTask = activeLongTasks(projectId).length > 0;
+    // 有长任务在跑（含其它工程）时，即使面板收起也保持较快轮询，保证完成通知及时
+    const hasTrackedLongTask = activeLongTasksAll().length > 0;
     if (!isExpanded) {
       return hasTrackedLongTask ? POLLING_ACTIVE : POLLING_MINIMIZED;
     }
@@ -302,7 +399,7 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
     const hasActiveTasks = jobs.some(
       (j) => j.status === 'running' || j.status === 'pending'
     );
-    if (!hasActiveTasks) return POLLING_IDLE;
+    if (!hasActiveTasks) return hasTrackedLongTask ? POLLING_ACTIVE : POLLING_IDLE;
     
     // 有活跃任务时，根据连续无变化次数进行指数退避
     const staleCount = staleCountRef.current;
@@ -310,7 +407,7 @@ export function useTaskQueue(options?: UseTaskQueueOptions): UseTaskQueueReturn 
     if (staleCount < 6) return 5000;                   // 3-6次: 5s
     if (staleCount < 10) return 8000;                  // 6-10次: 8s
     return POLLING_MINIMIZED;                           // 10次+: 15s（和最小化一样）
-  }, [jobs, isExpanded, projectId]);
+  }, [jobs, isExpanded]);
 
   // Effect to manage adaptive polling interval
   useEffect(() => {

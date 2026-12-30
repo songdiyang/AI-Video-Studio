@@ -219,7 +219,7 @@ function buildSplitUserPrompt(scriptTitle: string, content: string, writerDigest
 }
 
 /**
- * 角色名 → 外貌特征：优先工程角色库（白膜体貌/当前造型），缺失时用本次拆分清单的简述兜底。
+ * 角色名 → 外貌特征：优先工程角色库（初始状态体貌/当前造型），缺失时用本次拆分清单的简述兜底。
  * 视频提示词要的是特征而不是名字，所以必须给出可用于画面指代的描述。
  */
 async function loadCharacterAppearance(
@@ -536,7 +536,7 @@ export async function ensureStudioByName(
 }
 
 /** 在 characters 文档中按名称去重补齐角色，返回新建数量；
- * 新角色同时建立白膜状态（日常服饰形象的基础层），三视图仍由用户按需生成，拆分不自动付费出图 */
+ * 新角色同时建立初始状态（日常服饰形象的基础层），三视图仍由用户按需生成，拆分不自动付费出图 */
 async function ensureCharacters(
   path: string,
   projectId: number | null,
@@ -572,7 +572,7 @@ async function ensureCharacters(
   }
   if (created > 0) restStore.saveDoc(path, 'characters', doc);
   if (fresh.length) {
-    // 白膜随角色一起就绪：名称与 services/characterBaseModel 的 BASE_STATE_NAME 一致；
+    // 初始状态随角色一起就绪：名称与 services/characterBaseModel 的 BASE_STATE_NAME 一致；
     // 形象取拆分产出的日常服饰描述，是否出图由用户在角色页决定。
     const sdoc = await restStore.loadDoc(path, 'characterStates');
     const haveBase = new Set(
@@ -584,7 +584,7 @@ async function ensureCharacters(
         id: sdoc.nextId++,
         character_id: ch.id,
         project_id: projectId,
-        name: '白膜',
+        name: '初始状态',
         description: ch.base_appearance || '',
         appearance: ch.base_appearance || '',
         personality: '',

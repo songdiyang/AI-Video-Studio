@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAIAssistantWorkbenchContext, AIAssistantAction, AIAssistantFrameContext, AIAssistantSceneSummary, AIAssistantStudioSummary } from '../../../../contexts/AIAssistantContext';
 import { createScript as createScriptApi, deleteScript as deleteScriptApi, updateScript as updateScriptApi } from '../../../../services/scripts';
+import { applyScriptEdits } from '../../../../services/scriptPartialEdit';
 import { fetchCharacterStates, createCharacterState, updateCharacterState, deleteCharacterState, createProp, updateProp, deleteProp, generatePropImage } from '../../../../services/assets';
 import { startBaseModelGeneration } from '../../../../services/characterBaseModel';
 import { generatePropViews } from '../../../../services/costumes';
@@ -473,7 +474,22 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       const props: string[] = Array.isArray(actionParams?.props)
         ? actionParams.props.map((v: any) => String(v).trim()).filter(Boolean)
         : [];
-      const unique = Array.from(new Set(props));
+      let unique = Array.from(new Set(props));
+      // 道具库有清单时校验名称：防止模型臆造道具名写入悬空引用
+      const knownProps: string[] = (Array.isArray(state.projectProps) ? state.projectProps : [])
+        .map((p: any) => String(p?.name || '').trim())
+        .filter((n: string) => !!n);
+      if (knownProps.length > 0) {
+        const byLower = new Map(knownProps.map((n) => [n.toLowerCase(), n]));
+        const unknown = unique.filter((n) => !byLower.has(n.toLowerCase()));
+        if (unknown.length > 0) {
+          return actionFail(
+            `道具库中没有这些道具：${unknown.join('、')}，未修改分镜 #${sceneId}。` +
+            `请使用【项目道具库】里的准确名称，或先 create_prop 入库。现有道具：${knownProps.join('、')}`,
+          );
+        }
+        unique = unique.map((n) => byLower.get(n.toLowerCase())!);
+      }
       return Promise.resolve(sceneActions.updateProps(sceneId, unique))
         .then(() => `分镜 #${sceneId} 道具已更新：${unique.length ? unique.join('、') : '（已清空）'}`)
         .catch(fail('更新分镜道具失败'));
@@ -534,15 +550,15 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
       if (!state.currentProjectId) return { success: false, error: '未选择项目' };
       return (async () => {
         try {
-          // 拍戏流程硬约束：白膜三视图是基础网格，未完成前不允许派生状态。
+          // 拍戏流程硬约束：初始状态三视图是基础网格，未完成前不允许初始状态变种。
           const states = await fetchCharacterStates(cid);
           const base = states.find((s: any) => s.is_base_model);
           if (!(base?.front_view_url && base?.side_view_url && base?.back_view_url)) {
-            return { success: false, error: '白膜三视图未完成：请先生成白膜三视图，再创建角色状态。' };
+            return { success: false, error: '初始状态三视图未完成：请先生成初始状态三视图，再创建初始状态变种。' };
           }
           const created = await createCharacterState(cid, {
             project_id: state.currentProjectId,
-            name: String(actionParams?.name || '新状态'),
+            name: String(actionParams?.name || '新初始状态变种'),
             description: actionParams?.description || '',
             appearance: actionParams?.appearance || base.appearance || '',
             personality: actionParams?.personality || base.personality || '',
@@ -564,13 +580,13 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
             prompt_extra: actionParams?.prompt_extra || '',
             custom_attributes: actionParams?.custom_attributes || [],
           } as any);
-          toastOk(`已创建角色状态「${created.name}」`);
+          toastOk(`已创建初始状态变种「${created.name}」`);
           resourceActions.fetchProjectCharacters?.();
           notifyLibraryChanged('characters');
-          return `已创建角色状态「${created.name}」（ID:${created.id}）。状态由白膜基础 + 服装 + 道具 + 状态属性组合而成。`;
+          return `已创建初始状态变种「${created.name}」（ID:${created.id}）。初始状态变种由初始状态基础 + 服装 + 道具 + 初始状态变种属性组合而成。`;
         } catch (e) {
-          showToast(toErrorMessage(e) || '创建角色状态失败', 'error');
-          return { success: false, error: toErrorMessage(e) || '创建角色状态失败' };
+          showToast(toErrorMessage(e) || '创建初始状态变种失败', 'error');
+          return { success: false, error: toErrorMessage(e) || '创建初始状态变种失败' };
         }
       })();
     } else if (action === 'update_character_state') {
@@ -582,22 +598,22 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         try {
           const states = await fetchCharacterStates(cid);
           const target = states.find((s: any) => s.id === sid);
-          if (!target) return { success: false, error: `角色状态 #${sid} 不存在` };
+          if (!target) return { success: false, error: `初始状态变种 #${sid} 不存在` };
           if (!target.is_base_model) {
             const base = states.find((s: any) => s.is_base_model);
             if (!(base?.front_view_url && base?.side_view_url && base?.back_view_url)) {
-              return { success: false, error: '白膜三视图未完成：请先补齐白膜三视图，再修改派生状态。' };
+              return { success: false, error: '初始状态三视图未完成：请先补齐初始状态三视图，再修改初始状态变种。' };
             }
           }
           const fields = actionParams?.fields && typeof actionParams.fields === 'object' ? actionParams.fields : {};
           await updateCharacterState(cid, sid, { project_id: state.currentProjectId, ...fields } as any);
-          toastOk(`角色状态 #${sid} 已更新`);
+          toastOk(`初始状态变种 #${sid} 已更新`);
           resourceActions.fetchProjectCharacters?.();
           notifyLibraryChanged('characters');
-          return `角色状态 #${sid} 已更新`;
+          return `初始状态变种 #${sid} 已更新`;
         } catch (e) {
-          showToast(toErrorMessage(e) || '更新角色状态失败', 'error');
-          return { success: false, error: toErrorMessage(e) || '更新角色状态失败' };
+          showToast(toErrorMessage(e) || '更新初始状态变种失败', 'error');
+          return { success: false, error: toErrorMessage(e) || '更新初始状态变种失败' };
         }
       })();
     } else if (action === 'delete_character') {
@@ -628,7 +644,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           toastOk(`角色 #${id} 已删除`);
           resourceActions.fetchProjectCharacters();
           notifyLibraryChanged('characters');
-          return `角色 #${id}${name ? `「${name}」` : ''} 已删除${unbound ? `，并从 ${unbound} 个分镜解绑` : ''}（白膜/状态/服装/设定图一并清理）`;
+          return `角色 #${id}${name ? `「${name}」` : ''} 已删除${unbound ? `，并从 ${unbound} 个分镜解绑` : ''}（初始状态/初始状态变种/服装/设定图一并清理）`;
         } catch (e: any) {
           const msg = toErrorMessage(e) || '删除角色失败';
           showToast(msg, 'error');
@@ -636,7 +652,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         }
       })();
     } else if (action === 'delete_character_state') {
-      // 删除单个角色状态图（含白膜：白膜也是 is_base_model 的状态记录）
+      // 删除单个初始状态变种图（初始状态同样以 is_base_model 记录）
       const cid = Number(actionParams?.characterId);
       const sid = Number(actionParams?.stateId);
       if (!cid || !sid) return { success: false, error: '缺少 characterId 或 stateId' };
@@ -644,25 +660,25 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         try {
           const states = await fetchCharacterStates(cid);
           const target = states.find((s: any) => s.id === sid);
-          if (!target) return { success: false, error: `角色状态 #${sid} 不存在` };
+          if (!target) return { success: false, error: `初始状态变种 #${sid} 不存在` };
           await deleteCharacterState(cid, sid, state.currentProjectId);
           const isBase = !!target.is_base_model;
-          const label = isBase ? '白膜' : `状态「${target.name || `#${sid}`}」`;
+          const label = isBase ? '初始状态' : `初始状态变种「${target.name || `#${sid}`}」`;
           const derived = isBase ? states.filter((s: any) => !s.is_base_model).length : 0;
           const extra = isBase && derived
-            ? `；该角色仍有 ${derived} 个派生状态将失去白膜参考，建议重新生成白膜或用 delete_base_model(cascade) 一并删除。`
+            ? `；该角色仍有 ${derived} 个初始状态变种将失去初始状态参考，建议重新生成初始状态或用 delete_base_model(cascade) 一并删除。`
             : '';
           toastOk(`已删除角色 #${cid} 的${label}`);
           resourceActions.fetchProjectCharacters?.();
           notifyLibraryChanged('characters');
           return `已删除角色 #${cid} 的${label}${extra}`;
         } catch (e) {
-          showToast(toErrorMessage(e) || '删除角色状态失败', 'error');
-          return { success: false, error: toErrorMessage(e) || '删除角色状态失败' };
+          showToast(toErrorMessage(e) || '删除初始状态变种失败', 'error');
+          return { success: false, error: toErrorMessage(e) || '删除初始状态变种失败' };
         }
       })();
     } else if (action === 'delete_base_model') {
-      // 删除白膜；cascade=true 时连同该角色的派生状态图一并删除
+      // 删除初始状态；cascade=true 时连同该角色的初始状态变种图一并删除
       const cid = Number(actionParams?.characterId);
       if (!cid) return { success: false, error: '缺少 characterId' };
       const cascade = Boolean(actionParams?.cascade);
@@ -670,7 +686,7 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         try {
           const states = await fetchCharacterStates(cid);
           const base = states.find((s: any) => s.is_base_model);
-          if (!base) return { success: false, error: '该角色尚无白膜' };
+          if (!base) return { success: false, error: '该角色尚无初始状态' };
           const derived = states.filter((s: any) => !s.is_base_model);
           await deleteCharacterState(cid, base.id, state.currentProjectId);
           if (cascade) {
@@ -681,13 +697,13 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           resourceActions.fetchProjectCharacters?.();
           notifyLibraryChanged('characters');
           const msg = cascade && derived.length
-            ? `已删除角色 #${cid} 的白膜及 ${derived.length} 个派生状态`
-            : `已删除角色 #${cid} 的白膜${derived.length ? `；保留 ${derived.length} 个派生状态（将失去白膜参考），如需一并删除请设 cascade=true` : ''}`;
+            ? `已删除角色 #${cid} 的初始状态及 ${derived.length} 个初始状态变种`
+            : `已删除角色 #${cid} 的初始状态${derived.length ? `；保留 ${derived.length} 个初始状态变种（将失去初始状态参考），如需一并删除请设 cascade=true` : ''}`;
           toastOk(msg);
           return msg;
         } catch (e) {
-          showToast(toErrorMessage(e) || '删除白膜失败', 'error');
-          return { success: false, error: toErrorMessage(e) || '删除白膜失败' };
+          showToast(toErrorMessage(e) || '删除初始状态失败', 'error');
+          return { success: false, error: toErrorMessage(e) || '删除初始状态失败' };
         }
       })();
     }
@@ -911,10 +927,20 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         })
         .catch(toastErr('创建剧本失败'));
     } else if (action === 'update_script') {
-      // 写入/更新剧本正文：活动栏「大纲」面板由正文实时解析渲染（无独立大纲存储），
-      // AI 编写/修订每一集的大纲都落在这里；content 为该集全文整体替换。
-      const content = String(actionParams?.content ?? '');
-      if (!content.trim()) return { success: false, error: 'content 不能为空：写入大纲需提供该集完整正文' };
+      // 写入/更新剧本正文：活动栏「大纲」面板由正文实时解析渲染（无独立大纲存储）。
+      // 两种写法（二选一）：
+      //  - edits：局部修改某一句/某一行/某一段（原文片段或行号定位），只改命中的片段；
+      //  - content：整篇重写（仅用户明确要求重写整篇时使用）。
+      const rawContent = actionParams?.content;
+      const partialEdits = actionParams?.edits;
+      const hasPartialEdits = partialEdits != null && !(Array.isArray(partialEdits) && partialEdits.length === 0);
+      const hasFullContent = rawContent != null && String(rawContent).trim() !== '';
+      if (hasPartialEdits && hasFullContent) {
+        return { success: false, error: 'content 与 edits 不能同时提供：局部修改只用 edits；确需整篇重写才用 content' };
+      }
+      if (!hasPartialEdits && !hasFullContent) {
+        return { success: false, error: '缺少修改内容：局部修改请传 edits（find/replace 或 startLine/text）；整篇重写才传非空 content' };
+      }
       return (async () => {
         const scriptId = Number(actionParams?.scriptId);
         const episodeNumber = Number(actionParams?.episodeNumber);
@@ -961,6 +987,26 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           ? String(state.scriptContent || target.content || '')
           : String(target?.content || '');
         const isFirstDraft = !prevContent.trim();
+
+        let content: string;
+        let partialNote = '';
+        if (hasPartialEdits) {
+          // 局部修改以落盘正文为准（列表刚从 API 拉到，最新）；读不到才回退界面缓存
+          const baseContent = String(target?.content || '') || prevContent;
+          if (!baseContent.trim()) {
+            return { success: false, error: '目标剧本正文为空，无法局部修改；请传 content 写入整篇正文，或先 create_script 新建该集剧本' };
+          }
+          const applied = applyScriptEdits(baseContent, partialEdits);
+          if ('error' in applied) return { success: false, error: applied.error };
+          if (!applied.changed) {
+            return `局部修改未产生任何变化（替换前后正文一致），未写入；当前正文 ${baseContent.length} 字。`;
+          }
+          content = applied.content;
+          partialNote = `已局部修改 ${applied.changes.length} 处（${applied.changes.join('；')}）：`;
+        } else {
+          content = String(rawContent);
+        }
+
         try {
           await updateScriptApi(target.id, title, content);
         } catch (e: any) {
@@ -972,10 +1018,14 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           setState('scriptTitle', title);
         }
         window.dispatchEvent(new CustomEvent('reload-scripts', { detail: { projectId: state.currentProjectId } }));
-        const done = `已更新${title}（#${target.id}，第${target.episode_number || 1}集）正文 ${content.length} 字，大纲面板已同步渲染`;
-        return isFirstDraft
-          ? `${done}\n该集大纲首次定稿，请按【剧本完成后的拆分确认（默认强制）】用 ask 询问用户是否拆分为分镜，用户确认前禁止执行 auto_storyboard。`
-          : done;
+        const done = hasPartialEdits
+          ? `${partialNote}${title}（#${target.id}，第${target.episode_number || 1}集）已更新，正文 ${content.length} 字，大纲面板已同步渲染`
+          : `已更新${title}（#${target.id}，第${target.episode_number || 1}集）正文 ${content.length} 字，大纲面板已同步渲染`;
+        return hasPartialEdits
+          ? done
+          : isFirstDraft
+            ? `${done}\n该集大纲首次定稿，请按【剧本完成后的拆分确认（默认强制）】用 ask 询问用户是否拆分为分镜，用户确认前禁止执行 auto_storyboard。`
+            : done;
       })();
     } else if (action === 'delete_script') {
       const id = Number(actionParams?.scriptId);
@@ -1009,9 +1059,9 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
         });
     } else if (action === 'generate_base_model') {
       const cid = Number(actionParams?.characterId);
-      if (!cid) { showToast('缺少 characterId', 'warning'); return actionFail('缺少 characterId，未启动白膜生成'); }
-      if (!state.currentProjectId) { showToast('未选择项目', 'warning'); return actionFail('未选择项目，未启动白膜生成'); }
-      if (!state.currentImageModel) { showToast('请先选择图像生成模型', 'warning'); return actionFail('未选择图像生成模型，未启动白膜生成'); }
+      if (!cid) { showToast('缺少 characterId', 'warning'); return actionFail('缺少 characterId，未启动初始状态生成'); }
+      if (!state.currentProjectId) { showToast('未选择项目', 'warning'); return actionFail('未选择项目，未启动初始状态生成'); }
+      if (!state.currentImageModel) { showToast('请先选择图像生成模型', 'warning'); return actionFail('未选择图像生成模型，未启动初始状态生成'); }
       return (async () => {
         try {
           // 重生成口径统一收口在 characterBaseModel：失败可重做、缺张只补那张、在途任务不重复付费提交
@@ -1023,11 +1073,11 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
             views: Array.isArray(actionParams?.views) ? actionParams.views : null,
           });
           resourceActions.fetchProjectCharacters?.();
-          const title = `白膜三视图 · ${(character as any)?.name || `角色 #${cid}`}`;
+          const title = `初始状态三视图 · ${(character as any)?.name || `角色 #${cid}`}`;
           if (plan.mode === 'in_progress') {
             const runningJobId = base?.generation_job_id || jobId;
             if (runningJobId) registerLongTask({ jobId: String(runningJobId), title, kind: 'image', projectId: state.currentProjectId ?? null });
-            return `${plan.reason}${runningJobId ? `（任务 #${runningJobId}，可用 get_task_status 查询）` : ''}。白膜三视图完成前不能创建派生状态；本轮未重复提交生成。`;
+            return `${plan.reason}${runningJobId ? `（任务 #${runningJobId}，可用 get_task_status 查询）` : ''}。初始状态三视图完成前不能创建初始状态变种；本轮未重复提交生成。`;
           }
           if (plan.mode === 'ready') {
             return `${plan.reason}；确实需要换一版时请带 force=true 重新调用 generate_base_model。`;
@@ -1035,13 +1085,13 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
           if (jobId) {
             registerLongTask({ jobId: String(jobId), title, kind: 'image', projectId: state.currentProjectId ?? null });
           }
-          toastOk(`已启动${plan.failed ? '重新' : ''}生成白膜三视图；完成前请勿添加服装、道具或状态`);
+          toastOk(`已启动${plan.failed ? '重新' : ''}生成初始状态三视图；完成前请勿添加服装、道具或初始状态变种`);
           const detail = plan.mode === 'partial' ? `只重做 ${plan.views.join('、')} 视图，其余视图保留` : '整套重做正/侧/背三视图';
           const failedNote = plan.failed && base?.generation_error ? `上一轮失败原因：${base.generation_error}。` : '';
-          return `角色 #${cid} 的白膜状态 #${base?.id ?? '-'} ${plan.mode === 'first' ? '已建立并启动生成' : '已启动重生成'}：${detail}（任务 #${jobId || '-'}）。${failedNote}白膜三视图完成前不能创建派生状态；可用 get_task_status 查看进度。`;
+          return `角色 #${cid} 的初始状态 #${base?.id ?? '-'} ${plan.mode === 'first' ? '已建立并启动生成' : '已启动重生成'}：${detail}（任务 #${jobId || '-'}）。${failedNote}初始状态三视图完成前不能创建初始状态变种；可用 get_task_status 查看进度。`;
         } catch (e) {
-          showToast(toErrorMessage(e) || '白膜三视图生成失败', 'error');
-          return { success: false, error: toErrorMessage(e) || '白膜三视图生成失败' };
+          showToast(toErrorMessage(e) || '初始状态三视图生成失败', 'error');
+          return { success: false, error: toErrorMessage(e) || '初始状态三视图生成失败' };
         }
       })();
     } else if (action === 'generate_studio_nine_grid') {
@@ -1118,10 +1168,36 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     }
     // 已有剧本操作
     else if (action === 'bind_script') {
-      const id = actionParams?.scriptId == null ? null : Number(actionParams.scriptId);
-      setState('currentScriptId', id);
-      toastOk(id ? `已绑定剧本 #${id}` : '已解绑参考剧本');
-      return actionOk(id ? `已绑定剧本 #${id}` : '已解绑参考剧本', { scriptId: id });
+      if (actionParams?.scriptId == null) {
+        setState('currentScriptId', null);
+        toastOk('已解绑参考剧本');
+        return actionOk('已解绑参考剧本', { scriptId: null });
+      }
+      const id = Number(actionParams.scriptId);
+      if (!Number.isFinite(id) || id <= 0) return actionFail('scriptId 非法，未修改剧本绑定');
+      return (async () => {
+        // 绑定前按工程落盘清单核验存在性，防止把当前参考剧本指向已删除/不存在的 ID
+        let list: any[] = Array.isArray(state.scripts) ? state.scripts : [];
+        try {
+          if (state.currentProjectId) {
+            const res = await fetch(`/api/scripts/project/${state.currentProjectId}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data.scripts)) list = data.scripts;
+            }
+          }
+        } catch {
+          // 读盘失败回退客户端缓存
+        }
+        const target = list.find((sc: any) => Number(sc.id) === id);
+        if (!target) {
+          const existing = list.map((sc: any) => `《${sc.title || '未命名'}》(ID:${sc.id})`).join('、') || '（无）';
+          return actionFail(`未找到 ID=${id} 的剧本，未修改绑定。现有剧本：${existing}`);
+        }
+        setState('currentScriptId', id);
+        toastOk(`已绑定剧本 #${id}`);
+        return actionOk(`已绑定剧本 #${id}《${target.title || '未命名'}》`, { scriptId: id });
+      })();
     } else if (action === 'switch_episode') {
       const ep = Number(actionParams?.episodeNumber);
       if (!Number.isFinite(ep) || ep <= 0) { showToast('episodeNumber 非法', 'warning'); return actionFail('episodeNumber 必须是正整数，未切换集数'); }
@@ -1132,7 +1208,19 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     // 项目
     else if (action === 'update_project') {
       if (!ensureProject()) return actionFail('未选择项目，未执行任何修改');
-      const fields = actionParams?.fields || {};
+      const fields = actionParams?.fields && typeof actionParams.fields === 'object' ? actionParams.fields : {};
+      // 画风/美术风格归工程生成设置（updateProjectSettings），不是项目清单字段；
+      // 本地 updateProject 只落 name/description，传 art_style 会静默无效，必须在这里拒绝并指路。
+      const styleKeys = ['art_style', 'artStyle', 'artStylePrompt'].filter((k) => fields[k] !== undefined);
+      if (styleKeys.length > 0) {
+        return actionFail(
+          `update_project 不支持修改画风/美术风格（${styleKeys.join('、')}），未做任何修改。` +
+          '请改用 update_project_settings（fields.artStyle / fields.artStylePrompt）。',
+        );
+      }
+      if (fields.name === undefined && fields.description === undefined) {
+        return actionFail('update_project 缺少可更新字段（仅支持 name / description），未做任何修改');
+      }
       return updateProjectApi(state.currentProjectId!, fields)
         .then(() => {
           toastOk('项目已更新');
@@ -1196,6 +1284,33 @@ export function useStoryboardAIAssistantBridge(params: StoryboardAIAssistantBrid
     // 代笔写手：按题材适配度指派一位大师执笔，结果锁定进工程设置供后续集复用
     else if (action === 'cast_writer') {
       if (!ensureProject()) return { success: false, error: '未选择项目' };
+      // 用户点名写手时直接按名字/ key 落库，不能让按题材排名的选角改选成别人
+      const explicitRaw = String(actionParams?.writerKey || actionParams?.writerName || actionParams?.writer || actionParams?.name || '').trim();
+      const explicitPreset = explicitRaw
+        ? (findWriterPreset(explicitRaw)
+          || WRITER_PRESETS.find((w) => w.name === explicitRaw || w.nameEn.toLowerCase() === explicitRaw.toLowerCase())
+          || null)
+        : null;
+      if (explicitRaw && !explicitPreset) {
+        return {
+          success: false,
+          error: `未找到写手「${explicitRaw}」。可选：${WRITER_PRESETS.map((w) => `${w.name}(${w.key})`).join(' / ')}`,
+        };
+      }
+      if (explicitPreset) {
+        return loadProjectGenerationSettings(state.currentProjectId!)
+          .then((cur) => saveProjectGenerationSettings(state.currentProjectId!, {
+            ...cur,
+            writerKey: explicitPreset.key,
+            writerStylePrompt: explicitPreset.voice,
+            writerNote: '用户指定写手',
+          }))
+          .then(() => {
+            toastOk(`已指定 ${explicitPreset.name} 执笔`);
+            return `已按用户点名把工程写手设为 ${explicitPreset.name}（key=${explicitPreset.key}），已写入工程设置，后续集复用。笔法要点：${explicitPreset.voice.slice(0, 160)}。本次只改设置，未重写已有剧本；如需按新笔法重写现有剧本请明确告知。`;
+          })
+          .catch((e: any) => ({ success: false, error: e?.message || '设置写手失败' }));
+      }
       const description = String(actionParams?.description || state.currentProject?.description || '').trim();
       const title = String(actionParams?.title || '').trim();
       if (!description && !title) {

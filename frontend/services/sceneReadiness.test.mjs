@@ -88,19 +88,19 @@ test('指代段幂等：重复追加不叠加', () => {
   assert.equal(twice, once);
 });
 
-test('白膜三视图不齐的角色必须拦住，且该角色不得进参考图清单', () => {
+test('初始状态三视图不齐的角色必须拦住，且该角色不得进参考图清单', () => {
   const r = evaluateShot(
     shot({ characters: ['老李'] }),
     snapshot({ characters: [{ name: '老李', views: { ...fullViews, back: '' }, refUrl: 'a://lao.png' }] }),
     'frame',
   );
   assert.equal(r.ready, false);
-  assert.match(formatReadinessMessage(r), /白膜三视图/);
+  assert.match(formatReadinessMessage(r), /初始状态三视图/);
   // 没画齐的角色进清单只会误导模型，其他齐备的资产仍可正常收集
   assert.deepEqual(r.references.map((x) => x.name), ['炉城-三号换热站', '扳手']);
 });
 
-test('白膜“生成失败”与“仍在生成中”必须给出不同的下一步，不能都写成未生成', () => {
+test('初始状态“生成失败”与“仍在生成中”必须给出不同的下一步，不能都写成未生成', () => {
   const half = { name: '老李', views: { ...fullViews, back: '' }, refUrl: '' };
   const failed = evaluateShot(shot({ characters: ['老李'] }), snapshot({ characters: [{ ...half, baseStatus: 'failed', baseError: '厂商返回 503' }] }), 'frame');
   const text = formatReadinessMessage(failed);
@@ -115,7 +115,7 @@ test('白膜“生成失败”与“仍在生成中”必须给出不同的下�
   assert.match(formatReadinessMessage(running), /仍在生成中/, '在途任务应引导等任务而不是重复提交');
 
   const fresh = evaluateShot(shot({ characters: ['老李'] }), snapshot({ characters: [half] }), 'frame');
-  assert.match(formatReadinessMessage(fresh), /尚未生成白膜三视图/, '旧快照无状态字段时仍按未生成描述');
+  assert.match(formatReadinessMessage(fresh), /尚未生成初始状态三视图/, '旧快照无状态字段时仍按未生成描述');
 });
 
 test('角色不在角色库、影棚不在影棚库都算阻断项', () => {

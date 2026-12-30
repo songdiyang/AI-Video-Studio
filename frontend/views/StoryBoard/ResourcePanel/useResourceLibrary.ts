@@ -59,7 +59,8 @@ function mapPayload(payload: ResourceLibraryResponse): ResourceLibraryData {
   };
 }
 
-export function useResourceLibrary(projectId?: number | null, scriptId?: number | null) {
+// 资源库按工程加载（接口只收 projectId）：切集/切剧本不重取，避免整面板 loading 闪现
+export function useResourceLibrary(projectId?: number | null) {
   const [data, setData] = useState<ResourceLibraryData>(emptyData);
   const [categories, setCategories] = useState<CategoryConfig>(defaultCategories);
   const [isLoading, setIsLoading] = useState(false);
@@ -107,7 +108,7 @@ export function useResourceLibrary(projectId?: number | null, scriptId?: number 
 
   useEffect(() => {
     void refresh();
-  }, [refresh, scriptId]);
+  }, [refresh]);
 
   // 卸载时让在途请求失效，避免写回已卸载组件
   useEffect(() => () => { requestIdRef.current++; }, []);

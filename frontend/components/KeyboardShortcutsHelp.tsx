@@ -12,6 +12,7 @@ interface KeyboardShortcutsHelpProps {
 // 所有快捷键配置（合并全局和分镜）
 const allShortcuts: ShortcutConfig[] = [
   // 全局导航
+  { ...GLOBAL_SHORTCUTS_CONFIG.SAVE_PROJECT, action: () => {} },
   { ...GLOBAL_SHORTCUTS_CONFIG.NAVIGATE_WORKSPACE, action: () => {} },
   { ...GLOBAL_SHORTCUTS_CONFIG.NAVIGATE_ASSETS, action: () => {} },
   { ...GLOBAL_SHORTCUTS_CONFIG.NAVIGATE_PROJECTS, action: () => {} },
@@ -48,12 +49,12 @@ const KeyboardShortcutsHelp: React.FC<KeyboardShortcutsHelpProps> = ({ isOpen, o
     script: t.shortcuts.scopes.script,
     assets: t.shortcuts.scopes.assets,
     animatic: t.shortcuts.scopes.animatic,
-    'video-composition': t.shortcuts.scopes.videoComposition,
   };
 
   // 快捷键描述映射（将硬编码中文映射到翻译）
   const descriptionMap: Record<string, string> = {
     // 全局
+    '保存工程': t.shortcuts.descriptions.saveProject,
     '切换到创作工作台': t.shortcuts.descriptions.navigateWorkspace,
     '切换到资产管理': t.shortcuts.descriptions.navigateAssets,
     '切换到我的工程': t.shortcuts.descriptions.navigateProjects,
@@ -84,16 +85,6 @@ const KeyboardShortcutsHelp: React.FC<KeyboardShortcutsHelpProps> = ({ isOpen, o
     '全屏预览': t.shortcuts.descriptions.fullscreen,
     '静音/取消静音': t.shortcuts.descriptions.muteToggle,
     '关闭预览': t.shortcuts.descriptions.closePreview,
-    // 视频合成
-    '上一个片段': t.shortcuts.descriptions.prevClip,
-    '下一个片段': t.shortcuts.descriptions.nextClip,
-    '删除选中的片段': t.shortcuts.descriptions.deleteClip,
-    '导出视频': t.shortcuts.descriptions.exportVideo,
-    '清空时间线': t.shortcuts.descriptions.clearTimeline,
-    '放大时间线': t.shortcuts.descriptions.zoomIn,
-    '缩小时间线': t.shortcuts.descriptions.zoomOut,
-    '重置缩放': t.shortcuts.descriptions.resetZoom,
-    '切换属性面板': t.shortcuts.descriptions.togglePanel,
   };
   // 按 Escape 关闭
   React.useEffect(() => {

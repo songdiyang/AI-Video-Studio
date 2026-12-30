@@ -66,7 +66,7 @@ const LOCAL_STORE_FOR_PROJECT_SETTINGS = `
   const writeProjectDoc = async (id, name, data) => { globalThis.__store['test://p' + Number(id) + '#' + name] = structuredClone(data); return true; };
 `;
 const LOCAL_AI = `
-  const resolveModel = async () => globalThis.__model;
+  const resolveModel = async (name) => { (globalThis.__resolved ||= []).push(name); return globalThis.__model; };
   const chatText = async ({ model, messages, temperature }) => {
     const system = String(messages?.[0]?.content || '');
     const user = String(messages?.[1]?.content || '');
@@ -126,6 +126,7 @@ function setup(opts = {}) {
   if (opts.scripts) globalThis.__store[`test://p${PROJECT_ID}#scripts`] = structuredClone(opts.scripts);
   globalThis.__activePath = `test://p${PROJECT_ID}`;
   globalThis.__model = 'model' in opts ? opts.model : { provider: 'test', model_name: 'glm-4' };
+  globalThis.__resolved = [];
   globalThis.__chats = [];
   const castPayload = opts.cast === undefined
     ? { chosen: 'akutagawa', rationale: '人性暗面与反转契合', candidates: [{ key: 'akutagawa', fit: 90, reason: '悬疑反转' }] }
@@ -458,6 +459,76 @@ test('流式生成：标题 metadata 先行，正文 delta 随后，最终只更
   assert.equal(scriptsDoc().scripts.length, 1, '正文完成必须更新草稿而不是另建剧本');
   const bodyCall = globalThis.__chats.find(({ system }) => system.includes('根据用户提供的题材描述'));
   assert.match(bodyCall.user, /剧本标题：雨夜旧课桌/);
+});
+
+test('未指定篇幅与题材：提示词给出默认篇幅标准，并注入工程角色与往集前情', async () => {
+  setup({
+    settings: { writerKey: 'kawabata', writerStylePrompt: '', writerNote: '已锁定' },
+    scripts: {
+      nextId: 3,
+      scripts: [
+        { id: 1, episode_number: 1, title: '雨夜的伞', status: 'completed', content: '第一场\n阿明：还有一单。' },
+        { id: 2, episode_number: 2, title: '空稿', status: 'generating', content: '' },
+      ],
+    },
+  });
+  globalThis.__store[`test://p${PROJECT_ID}#characters`] = {
+    nextId: 2,
+    items: [{ id: 1, name: '阿明', description: '外卖骑手，黑色雨衣' }],
+  };
+
+  const { status, data } = await post(generateUrl, { projectId: PROJECT_ID, episodeNumber: 2 });
+  assert.equal(status, 200, JSON.stringify(data));
+  const { user } = generateCall();
+  assert.match(user, /篇幅：约 2000~3000 字，6~10 场/, '缺省篇幅必须给出默认标准');
+  assert.match(user, /本集未单独提供题材描述/, '缺题材时必须显式要求承接上下文');
+  assert.match(user, /阿明：外卖骑手，黑色雨衣/, '必须注入工程角色库');
+  assert.match(user, /第1集《雨夜的伞》/, '必须注入往集前情');
+  assert.match(user, /阿明：还有一单/);
+  assert.ok(!user.includes('空稿'), '空稿草稿不应作为前情注入');
+});
+
+test('显式 length 优先于默认篇幅标准', async () => {
+  setup();
+  const { status } = await post(generateUrl, {
+    projectId: PROJECT_ID, description: '校园悬疑', length: '约 800 字，3 场',
+  });
+  assert.equal(status, 200);
+  const { user } = generateCall();
+  assert.match(user, /篇幅：约 800 字，3 场/);
+  assert.ok(!user.includes('6~10 场'), '显式篇幅不应再追加默认标准');
+});
+
+test('同步生成接受 textModel 字段（与流式一致），不再忽略模型名回退到默认模型', async () => {
+  setup();
+  const { status } = await post(generateUrl, {
+    projectId: PROJECT_ID, description: '校园悬疑', textModel: 'deepseek-flash',
+  });
+  assert.equal(status, 200);
+  assert.equal(globalThis.__resolved[0], 'deepseek-flash');
+});
+
+test('流式生成：缺省篇幅与工程上下文同样注入', async () => {
+  setup({
+    settings: { writerKey: 'kawabata', writerStylePrompt: '', writerNote: '已锁定' },
+    scripts: {
+      nextId: 3,
+      scripts: [{ id: 1, episode_number: 1, title: '雨夜的伞', status: 'completed', content: '第一场\n阿明：还有一单。' }],
+    },
+  });
+  globalThis.__store[`test://p${PROJECT_ID}#characters`] = {
+    nextId: 2,
+    items: [{ id: 1, name: '阿明', description: '外卖骑手，黑色雨衣' }],
+  };
+  const baseReply = globalThis.__reply;
+  globalThis.__reply = (context) => context.system.includes('剧本标题策划') ? '第2集' : baseReply(context);
+
+  const { status } = await postStream(generateUrl, { projectId: PROJECT_ID, episodeNumber: 2 });
+  assert.equal(status, 200);
+  const bodyCall = globalThis.__chats.find(({ system }) => system.includes('根据用户提供的题材描述'));
+  assert.match(bodyCall.user, /篇幅：约 2000~3000 字，6~10 场/);
+  assert.match(bodyCall.user, /阿明：外卖骑手，黑色雨衣/);
+  assert.match(bodyCall.user, /第1集《雨夜的伞》/);
 });
 
 test('SSE 客户端：跨块事件按 metadata → delta → complete 解码并回调', async () => {

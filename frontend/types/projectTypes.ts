@@ -163,13 +163,6 @@ export const DEFAULT_WORKBENCH_CONFIG: WorkbenchConfig = {
       icon: 'Film',
       component: 'StoryBoard',
     },
-    {
-      key: 'composition',
-      label: '视频合成',
-      labelEn: 'Composition',
-      icon: 'Clapperboard',
-      component: 'VideoComposition',
-    },
   ],
 };
 

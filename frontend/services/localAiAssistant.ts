@@ -72,11 +72,16 @@ async function loadDoc(projectId?: number | null): Promise<AiSessionsDoc> {
   const { path } = await docLocation(projectId);
   if (path) {
     const doc = await readDoc<Partial<AiSessionsDoc>>(path, 'aiSessions', {});
+    const sessions = Array.isArray(doc.sessions) ? doc.sessions : [];
+    const messages = Array.isArray(doc.messages) ? doc.messages : [];
+    // nextId/nextMsgId 兜底抬到现存最大值之上，避免脏数据导致新建会话/追加消息撞 id
+    const maxId = sessions.reduce((max, s) => Math.max(max, Number(s.id) || 0), 0);
+    const maxMsgId = messages.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0);
     return {
-      nextId: doc.nextId || 1,
-      nextMsgId: doc.nextMsgId || 1,
-      sessions: Array.isArray(doc.sessions) ? doc.sessions : [],
-      messages: Array.isArray(doc.messages) ? doc.messages : [],
+      nextId: Math.max(doc.nextId || 1, maxId + 1),
+      nextMsgId: Math.max(doc.nextMsgId || 1, maxMsgId + 1),
+      sessions,
+      messages,
     };
   }
   return loadGlobalDoc();
@@ -289,15 +294,41 @@ async function handleSessionDelete(idStr: string): Promise<Response> {
 
 // ==================== 消息处理器 ====================
 
+/**
+ * 归并同 id 的重复消息（历史归档曾因并发写入产生「任务卡片 + 空壳」同 id 记录）。
+ * 同 id 保留信息更全的一条（优先带 task/ask/附件/正文），避免前端重复 React key 破坏列表协调。
+ */
+function dedupeStoredMessages(list: StoredAssistantMessage[]): StoredAssistantMessage[] {
+  const richness = (m: StoredAssistantMessage): number =>
+    (m.task ? 16 : 0) + (m.ask ? 8 : 0)
+    + ((m.attachments as unknown[] | null)?.length ? 4 : 0)
+    + ((m.suggestions as unknown[] | null)?.length ? 4 : 0)
+    + (m.reasoning ? 1 : 0) + String(m.content ?? '').length;
+  const indexById = new Map<number, number>();
+  const out: StoredAssistantMessage[] = [];
+  for (const msg of list) {
+    const prevIdx = indexById.get(msg.id);
+    if (prevIdx === undefined) {
+      indexById.set(msg.id, out.length);
+      out.push(msg);
+      continue;
+    }
+    if (richness(msg) > richness(out[prevIdx])) out[prevIdx] = msg;
+  }
+  return out;
+}
+
 /** GET /sessions/:id/messages */
 async function handleMessagesLoad(idStr: string): Promise<Response> {
   const sessionId = Number(idStr);
   const located = await locateSession(sessionId);
   if (!located) return jsonResponse({ success: false, error: '会话不存在' }, 404);
-  const messages = located.doc.messages
-    .filter((m) => m.session_id === sessionId)
-    .sort((a, b) => a.id - b.id)
-    .map(toMessageDto);
+  const stored = dedupeStoredMessages(
+    located.doc.messages
+      .filter((m) => m.session_id === sessionId)
+      .sort((a, b) => a.id - b.id)
+  );
+  const messages = stored.map(toMessageDto);
 
   // 归档采用追加写：用户回答不会改写原助手消息。加载时用其后的首条用户消息
   // 还原卡片已回答状态，避免重开会话后旧卡片再次允许提交。

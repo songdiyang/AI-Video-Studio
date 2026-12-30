@@ -99,7 +99,7 @@ const ProjectsSidePanel: React.FC<ProjectsSidePanelProps> = ({ onOpenProject }) 
         console.warn('[ProjectsSidePanel] 打开本地工程失败:', err);
       }
     }
-    switchProject(project);
+    if (!(await switchProject(project))) return;
     localStorage.setItem('nanostory_last_project_id', String(project.id));
     onOpenProject?.();
     navigate('/');

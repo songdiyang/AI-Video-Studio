@@ -3,7 +3,7 @@
  * 提供当前项目类型、工作台配置的全局访问
  */
 
-import React, { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Project, fetchProject, fetchLocalProjects } from '../services/projects';
 import { grantProjectScope } from '../services/localApi';
 import {
@@ -14,10 +14,26 @@ import {
   claimProjectWindow,
   claimProjectWindowOrCloseSelf,
 } from '../services/windowProject';
-import { setActiveProject, flushAll } from '../services/localStore';
+import {
+  setActiveProject,
+  flushAll,
+  getActiveProjectPath,
+  getPendingWriteCount,
+  subscribePendingChanges,
+} from '../services/localStore';
+import {
+  saveActiveProject,
+  getProjectSaveState,
+  subscribeProjectSaveState,
+  type ProjectSaveReason,
+  type ProjectSaveResult,
+  type ProjectSaveState,
+  type ProjectSaveStatus,
+} from '../services/projectSave';
 import { setLongTaskActiveProject } from '../services/longTasks';
 import { checkImportedMemories, resolveImportedMemories } from '../services/agentMemory';
 import { useConfirm } from './ConfirmContext';
+import { useToast } from './ToastContext';
 import { ProjectType, WorkbenchTab, isValidProjectType } from '../types/projectTypes';
 import { 
   WorkbenchState, 
@@ -42,9 +58,14 @@ interface WorkbenchContextValue {
   tabs: WorkbenchTab[];
   projectType: ProjectType;
   
-  // 项目切换
-  switchProject: (project: Project) => void;
-  
+  // 项目切换（切换前自动保存当前工程；保存失败时阻止切换避免丢稿）
+  switchProject: (project: Project) => Promise<boolean>;
+  /** 保存当前工程：排空编辑器草稿并严格落盘待写数据 */
+  saveProject: (options?: { reason?: ProjectSaveReason; silent?: boolean }) => Promise<ProjectSaveResult>;
+  projectSaveStatus: ProjectSaveStatus;
+  lastSavedAt: number;
+  saveError: string;
+
   // 加载状态
   isLoading: boolean;
   setIsLoading: (loading: boolean) => void;
@@ -91,6 +112,9 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
   const [isLoading, setIsLoading] = useState(true);
 
   const { confirm } = useConfirm();
+  const { showToast } = useToast();
+  const [projectSaveState, setProjectSaveState] = useState<ProjectSaveState>(() => getProjectSaveState());
+  useEffect(() => subscribeProjectSaveState(setProjectSaveState), []);
 
   // ===== VSCode 式布局：左侧面板 =====
   // 持久化激活的活动 id，默认收起（null）
@@ -219,16 +243,35 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
     }
   }, [currentProject, getValidProjectType]);
 
-  // 离线模式：同步"当前活动本地工程"给数据层/路由拦截器，切换前落盘待写数据
+  // ===== 离线模式：同步「当前活动本地工程」并由待写队列驱动未保存圆点 =====
   useEffect(() => {
-    void flushAll();
+    const activePath = currentProject && currentProject.source === 'local'
+      ? currentProject.local_path || null
+      : getActiveProjectPath();
+    const syncDirty = () => setHasUnsavedChanges(getPendingWriteCount(activePath) > 0);
+    syncDirty();
+    const unsubscribe = subscribePendingChanges(syncDirty);
+    void flushAll().then((result) => {
+      if (!result.ok) console.warn('[Workbench] 切换工程前落盘存在失败:', result.errors);
+    });
     if (currentProject && currentProject.source === 'local') {
       setActiveProject({ id: currentProject.id, local_path: currentProject.local_path });
     } else {
       setActiveProject(null);
     }
     // 长任务注册表按工程隔离：切换工程后智能体只能看到本工程的任务
-    setLongTaskActiveProject(currentProject?.id ?? null);
+    setLongTaskActiveProject(currentProject?.id ?? null, currentProject?.name ?? null);
+    return unsubscribe;
+  }, [currentProject]);
+
+  // 保存当前工程：先排空各编辑器草稿（含提示词等增删改），再严格落盘待写文档
+  const saveProject = useCallback(async (options: { reason?: ProjectSaveReason; silent?: boolean } = {}) => {
+    const path = currentProject?.source === 'local'
+      ? currentProject.local_path || null
+      : getActiveProjectPath();
+    const result = await saveActiveProject(path, { reason: options.reason || 'manual' });
+    if (result.ok) setHasUnsavedChanges(false);
+    return result;
   }, [currentProject]);
 
   // 外部工程包（.jzp）携带的记忆：首次打开该工程时提示用户决定启用或停用，
@@ -269,8 +312,9 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
     });
   }, []);
   
-  // 切换项目
-  const switchProject = useCallback((project: Project) => {
+  // 切换项目：先自动保存当前工程，保存失败则阻止切换避免丢稿
+  const switchingProjectRef = useRef(false);
+  const applyProjectSwitch = useCallback((project: Project) => {
     const projectType = getValidProjectType(project);
     setCurrentProject(project);
     rememberProjectId(project.id);
@@ -282,10 +326,39 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
     } else if (project.local_path) {
       void claimProjectWindow(project.local_path);
     }
-    setWorkbenchState(prevState => 
+    setWorkbenchState(prevState =>
       updateWorkbenchStateForProject(prevState, project.id, projectType)
     );
   }, [getValidProjectType]);
+
+  const switchProject = useCallback((project: Project): Promise<boolean> => {
+    const sameProject = !!currentProject && (
+      (!!currentProject.local_path && !!project.local_path && currentProject.local_path === project.local_path)
+      || currentProject.id === project.id
+    );
+    if (!currentProject || sameProject) {
+      applyProjectSwitch(project);
+      return Promise.resolve(true);
+    }
+    if (switchingProjectRef.current) return Promise.resolve(false);
+    switchingProjectRef.current = true;
+    return (async () => {
+      try {
+        const result = await saveActiveProject(currentProject.local_path || getActiveProjectPath(), { reason: 'switch' });
+        if (!result.ok) {
+          showToast(`自动保存当前工程失败，已取消切换：${result.errors[0] || '请重试保存'}`, 'error');
+          return false;
+        }
+        applyProjectSwitch(project);
+        return true;
+      } catch (error) {
+        showToast(`自动保存当前工程失败，已取消切换：${error instanceof Error ? error.message : String(error)}`, 'error');
+        return false;
+      } finally {
+        switchingProjectRef.current = false;
+      }
+    })();
+  }, [currentProject, applyProjectSwitch, showToast]);
   
   // 计算标签页列表
   const tabs = useMemo(() => workbenchState.tabs, [workbenchState.tabs]);
@@ -306,6 +379,10 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
     tabs,
     projectType,
     switchProject,
+    saveProject,
+    projectSaveStatus: projectSaveState.status,
+    lastSavedAt: projectSaveState.lastSavedAt,
+    saveError: projectSaveState.error,
     isLoading,
     setIsLoading,
     leftSidebarTab,
@@ -324,6 +401,8 @@ export function WorkbenchProvider({ children, initialProject = null }: Workbench
     tabs,
     projectType,
     switchProject,
+    saveProject,
+    projectSaveState,
     isLoading,
     leftSidebarTab,
     setLeftSidebarTab,

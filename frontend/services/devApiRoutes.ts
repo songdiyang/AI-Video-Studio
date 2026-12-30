@@ -90,5 +90,28 @@ export async function handleDevRoutes(url: URL, method: string, body: any): Prom
     return json({ ok: true, hash });
   }
 
+  // 打开剪辑拼接预览弹窗：由全局 EditPreviewHost 监听事件后拉取时间线并播放
+  if (url.pathname === '/__aivs__/ui/preview-edit' && m === 'POST') {
+    const editId = Number(body?.editId ?? body?.edit_id);
+    if (!Number.isFinite(editId) || editId <= 0) return json({ message: '缺少有效的 editId' }, 400);
+    const projectPath = str(body?.projectPath) || str(body?.project_path) || getActiveProjectPath() || '';
+    const autoplay = body?.autoplay !== false;
+    window.dispatchEvent(new CustomEvent('aivs:preview-edit', {
+      detail: { editId, projectPath, autoplay },
+    }));
+    return json({
+      ok: true,
+      editId,
+      projectPath: projectPath || null,
+      autoplay,
+      note: '已请求界面打开剪辑预览；若弹窗未出现，请确认应用主窗口处于前台',
+    });
+  }
+
+  if (url.pathname === '/__aivs__/ui/close-preview' && m === 'POST') {
+    window.dispatchEvent(new CustomEvent('aivs:close-preview'));
+    return json({ ok: true });
+  }
+
   return json({ message: `未知的开发者接口：${method} ${url.pathname}` }, 404);
 }

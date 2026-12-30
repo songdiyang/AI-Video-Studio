@@ -9,7 +9,12 @@ export function useResourceDraft(session: ResourceDraft, onSaved?: (data: Resour
   useLayoutEffect(() => {
     session.onChange = render;
     session.onSaved = data => savedRef.current?.(data);
-    return () => { session.onChange = undefined; session.onSaved = undefined; };
+    return () => {
+      session.onChange = undefined;
+      session.onSaved = undefined;
+      // 宿主未先 await flush 就卸载（如直接离开工作台）时尽力把草稿写回，避免 2 秒窗口内丢稿
+      if (session.dirty) void session.flush();
+    };
   }, [session]);
   const revision = session.revision;
   useEffect(() => {

@@ -298,7 +298,7 @@ async function ensureCharacter(name) {
   const ch = (res.data?.characters || []).find((c) => String(c.name).trim() === name);
   if (!ch) throw new Error(`角色「${name}」不在角色库`);
   if (ch.front_view_url && ch.side_view_url && ch.back_view_url) return;
-  log(`角色「${name}」补白膜三视图（3 张图）…`);
+  log(`角色「${name}」补初始状态三视图（3 张图）…`);
   const r = await api(`/api/characters/${ch.id}/generate-views`, 'POST', { projectId, imageModel });
   if (!r.ok || !r.data?.jobId) throw new Error(`角色「${name}」三视图启动失败: ${JSON.stringify(r.data).slice(0, 200)}`);
   await waitJob(r.data.jobId, 10 * 60 * 1000, `角色三视图「${name}」`);

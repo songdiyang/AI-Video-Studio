@@ -24,13 +24,16 @@ export interface LongTaskRecord {
   sessionId?: number | null;
   /** 归属工程；旧记录无此字段时按 null（未归属）处理 */
   projectId?: number | null;
+  /** 归属工程名称（站内信展示用，登记时快照） */
+  projectName?: string | null;
   startedAt: number;
   updatedAt: number;
 }
 
 const STORAGE_KEY = 'nanostory_long_tasks_v1';
-const MAX_TASKS = 50;
+const MAX_TASKS = 200;
 export const LONG_TASKS_UPDATED_EVENT = 'long-tasks:updated';
+export const LONG_TASKS_STORAGE_KEY = STORAGE_KEY;
 
 export const LONG_TASK_STATUS_LABEL: Record<LongTaskStatus, string> = {
   pending: '等待中',
@@ -50,17 +53,23 @@ export const LONG_TASK_KIND_LABEL: Record<LongTaskKind, string> = {
 
 /** 当前活动工程；undefined 表示尚未确定（此时读取不过滤，保持旧行为） */
 let activeProjectId: number | null | undefined = undefined;
+let activeProjectName: string | null = null;
 
 /**
  * 同步当前活动工程。切换工程后读取默认只看该工程的任务，
  * 其它工程的记录仍保留，用于工程内继续展示与后台运行。
  */
-export function setLongTaskActiveProject(projectId: number | null | undefined): void {
+export function setLongTaskActiveProject(projectId: number | null | undefined, projectName?: string | null): void {
   activeProjectId = projectId;
+  activeProjectName = projectName ?? null;
 }
 
 export function getLongTaskActiveProject(): number | null | undefined {
   return activeProjectId;
+}
+
+export function getLongTaskActiveProjectName(): string | null {
+  return activeProjectName;
 }
 
 function read(): LongTaskRecord[] {
@@ -103,6 +112,7 @@ export function registerLongTask(input: {
   kind: LongTaskKind;
   sessionId?: number | null;
   projectId?: number | null;
+  projectName?: string | null;
 }): LongTaskRecord {
   const now = Date.now();
   const list = read();
@@ -113,6 +123,7 @@ export function registerLongTask(input: {
     existing.kind = input.kind || existing.kind;
     if (input.sessionId !== undefined) existing.sessionId = input.sessionId;
     if (input.projectId !== undefined) existing.projectId = input.projectId;
+    if (input.projectName) existing.projectName = input.projectName;
     existing.updatedAt = now;
     write(list);
     return existing;
@@ -128,6 +139,7 @@ export function registerLongTask(input: {
     error: null,
     sessionId: input.sessionId ?? null,
     projectId,
+    projectName: input.projectName ?? (projectId === activeProjectId ? activeProjectName : null) ?? null,
     startedAt: now,
     updatedAt: now,
   };
@@ -168,6 +180,13 @@ export function activeLongTasks(projectId?: number | null): LongTaskRecord[] {
   return listLongTasks(projectId).filter((task) => task.status === 'running' || task.status === 'pending');
 }
 
+/** 读取全部工程的活动任务（跨工程站内信轮询用，不受当前活动工程过滤） */
+export function activeLongTasksAll(): LongTaskRecord[] {
+  return read()
+    .filter((task) => task.status === 'running' || task.status === 'pending')
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
 /** 供系统提示词与 get_task_status 动作使用的文本快照；只覆盖当前工程 */
 export function getLongTasksSummary(jobId?: string, projectId?: number | null): string {
   const tasks = jobId
@@ -182,4 +201,13 @@ export function getLongTasksSummary(jobId?: string, projectId?: number | null): 
     return `- [${task.jobId}] ${task.title}：${LONG_TASK_STATUS_LABEL[task.status]} ${task.progress}%${count}${error}`;
   });
   return `后台长任务：\n${lines.join('\n')}`;
+}
+
+// 多窗口共享同一份 localStorage：其它窗口更新任务状态时同步刷新本窗口
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORAGE_KEY || event.key === null) {
+      window.dispatchEvent(new CustomEvent(LONG_TASKS_UPDATED_EVENT));
+    }
+  });
 }

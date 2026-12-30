@@ -96,15 +96,6 @@ flowchart TD
     DB_SCENE -->|"场景信息\n（用于提示词）"| G1
     G1 -->|"输出: video_url"| DB_SB
 
-    %% ============ 阶段7：视频合成导出 ============
-    subgraph S7["阶段7 · 视频合成导出（浏览器端）"]
-        H1["FFmpeg.wasm\n片段拼接 + H.264 编码"]
-        H2["ExportToolbar\n步骤进度 + 实时耗时 + Debug 面板"]
-        H1 --> H2
-    end
-    DB_SB -->|"读取: video_url\n（所有分镜视频）"| H1
-    H2 -->|"输出: 合成 MP4"| DOWNLOAD["📥 浏览器下载"]
-
     %% ============ 样式 ============
     classDef storage fill:#fff3cd,stroke:#ffc107,stroke-width:2px
     classDef process fill:#d1ecf1,stroke:#0dcaf0,stroke-width:1px
@@ -116,7 +107,6 @@ flowchart TD
     class A1,B1,B2,C1,C2,D1,D2,D3,F1,G1 process
     class BATCH,G_BATCH batch
     class CLEAN cleanup
-    class H1,H2,DOWNLOAD client
 ```
 
 ## 阶段依赖关系矩阵
@@ -131,7 +121,6 @@ flowchart TD
 | 4. 首尾帧 | 分镜 + 角色图 + 场景图 + 场景状态 | **必须串行**（链式） | 按 scene_state 动态决策参考图，modified 后生成空镜 |
 | 5. 运镜提示词 | 首尾帧 + 分镜 | 可并行 | 可选步骤 |
 | 6. 视频生成 | 首尾帧 + 运镜 + 分镜 | **可并行**（并发池） | 每个镜头独立生成视频 |
-| 7. 视频合成导出 | 所有分镜视频 | - | 浏览器端 FFmpeg.wasm 拼接，含步骤进度和 debug 日志 |
 
 ## 阶段4 首尾帧串行链式详解
 

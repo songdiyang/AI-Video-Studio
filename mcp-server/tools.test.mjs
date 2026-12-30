@@ -127,7 +127,7 @@ test('台词清洗不把正文中间的长串/无边界冒号误判为说话人�
   assert.deepEqual(cleanDialogues([{ line: '他转过身来告诉我：别动。' }]), [{ line: '他转过身来告诉我：别动。' }]);
 });
 
-test('角色状态：属性变量归一与应用一致，白膜就绪判定只认三视图齐备', () => {
+test('初始状态变种：属性变量归一与应用一致，初始状态就绪判定只认三视图齐备', () => {
   assert.equal(cleanCustomAttributes([{ key: '情绪', value: '紧张' }, '湿透', { key: '' }]),
     '[{"key":"情绪","value":"紧张"},{"key":"湿透","value":""}]');
   assert.equal(cleanCustomAttributes(''), '[]');

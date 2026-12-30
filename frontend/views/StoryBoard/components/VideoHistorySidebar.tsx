@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { History, Film, Image, ChevronLeft, Check, Loader2, RefreshCw } from 'lucide-react';
 import { useToast } from '../../../contexts/ToastContext';
 import { bustCache } from '../../../services/mediaCache';
+import { originLabel } from '../../../services/frameHistoryModel';
 
 interface VersionGroup {
   batchId: string | null;
@@ -13,6 +14,7 @@ interface VersionGroup {
   isCurrent: boolean;
   createdAt: string;
   prompt: string;
+  origin?: string;
 }
 
 interface VideoHistorySidebarProps {
@@ -60,6 +62,18 @@ const VideoHistorySidebar: React.FC<VideoHistorySidebarProps> = ({
     if (isOpen && storyboardId) {
       loadHistory();
     }
+  }, [isOpen, storyboardId, loadHistory]);
+
+  // 新视频版本落库/恢复/删除后实时刷新列表
+  useEffect(() => {
+    if (!isOpen || !storyboardId) return;
+    const onUpdated = (e: Event) => {
+      const sid = Number((e as CustomEvent).detail?.storyboardId);
+      if (Number.isFinite(sid) && sid !== Number(storyboardId)) return;
+      void loadHistory();
+    };
+    window.addEventListener('aivs:frame-history-updated', onUpdated as EventListener);
+    return () => window.removeEventListener('aivs:frame-history-updated', onUpdated as EventListener);
   }, [isOpen, storyboardId, loadHistory]);
 
   const handleSwitchVersion = async (version: VersionGroup) => {
@@ -264,8 +278,13 @@ const VideoHistorySidebar: React.FC<VideoHistorySidebarProps> = ({
                         {/* 版本信息 */}
                         <div className="px-2 py-1.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-medium text-white/80">
+                            <span className="text-[10px] font-medium text-white/80 flex items-center gap-1">
                               版本 {version.versionNumber}
+                              {originLabel(version.origin) && (
+                                <span className="text-[9px] font-normal px-1 py-0.5 rounded bg-white/10 text-white/50">
+                                  {originLabel(version.origin)}
+                                </span>
+                              )}
                             </span>
                             <span className="text-[9px] text-white/40">
                               {formatTime(version.createdAt)}

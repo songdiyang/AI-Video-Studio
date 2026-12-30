@@ -1,4 +1,4 @@
-// 仅供资源及角色状态编辑使用；不持有媒体生成逻辑或跨编辑器全局状态。
+// 仅供资源及初始状态变种编辑使用；不持有媒体生成逻辑或跨编辑器全局状态。
 export type ResourceSaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 export type ResourceData = Record<string, any>;
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -15,7 +15,7 @@ export const ASSET_FIELDS: Record<string, readonly string[]> = {
 };
 export const STATE_FIELDS = ['name', 'description', 'appearance', 'personality', 'outfit', 'age_stage', 'hairstyle',
   'accessories', 'body_elements', 'held_props', 'state_category', 'tags', 'costume_id', 'voice_config',
-  // 状态快捷参数：由编辑器预设芯片写入，后端拼装进状态提示词
+  // 初始状态变种快捷参数：由编辑器预设芯片写入，后端拼装进状态提示词
   'expression', 'pose', 'lighting', 'time_of_day', 'weather', 'prompt_extra',
   // 用户自由添加的属性变量（数组 ↔ JSON 字符串）
   'custom_attributes'] as const;
@@ -66,7 +66,7 @@ export function normalizeState(source: ResourceData): ResourceData {
 }
 export function statePayload(data: ResourceData): ResourceData {
   const result = pickResourceFields(data, STATE_FIELDS);
-  if (!result.name?.trim()) throw new Error('状态名称不能为空');
+  if (!result.name?.trim()) throw new Error('初始状态变种名称不能为空');
   result.name = result.name.trim();
   // 本地路由靠 project_id 定位工程文档：缺了它会静默落到“当前活动工程”，
   // 在非活动工程里编辑角色时，新建/保存的状态就会写错工程。
@@ -154,7 +154,7 @@ export class ResourceDraft {
           for (const key of this.fields) {
             if (response && response[key] !== undefined) accepted[key] = response[key];
           }
-          // 新建状态仅在服务端成功后接受其 ID，其余标识始终来自会话。
+          // 新建初始状态变种仅在服务端成功后接受其 ID，其余标识始终来自会话。
           if (!this.data.id && response && response.id) this.data = { ...this.data, id: response.id };
           const next = { ...this.data };
           for (const key of this.fields) {

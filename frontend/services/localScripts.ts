@@ -160,14 +160,16 @@ function pickSameWork(brief: string, title: string, writerKey?: string | null): 
   return hits.find((h) => h.writerKey === writerKey) || hits[0] || null;
 }
 
-/** 把用户填的题材信息拼成给选角用的 brief */
-function buildWriterBrief(body: any): string {
+/** 把用户填的题材信息拼成给选角用的 brief；有工程设定/前情时一并带上，避免缺题材时选角失真 */
+function buildWriterBrief(body: any, context?: StoryContext): string {
   const parts: string[] = [];
   if (body?.title) parts.push(`标题：${body.title}`);
   if (body?.description) parts.push(`题材/故事描述：${body.description}`);
   if (body?.style) parts.push(`用户风格要求：${body.style}`);
   if (body?.length) parts.push(`篇幅：${body.length}`);
   if (body?.storyStyle) parts.push(`工程叙事风格：${body.storyStyle}`);
+  if (context?.characters) parts.push(`工程角色：\n${context.characters}`);
+  if (context?.previous) parts.push(`往集前情：\n${context.previous}`);
   return parts.join('\n');
 }
 
@@ -226,20 +228,73 @@ async function resolveScriptWriter(opts: {
 
 // ==================== 生成 ====================
 
+/** 未显式指定篇幅时的默认单集标准：避免模型把"完整"理解成几行概述就收尾 */
+const DEFAULT_SCRIPT_LENGTH = '约 2000~3000 字，6~10 场（每场都要有完整的画面/动作描写与多轮对白，不得几行概述草草收尾）';
+
+interface StoryContext {
+  /** 工程角色库清单 */
+  characters: string;
+  /** 往集剧本前情摘录 */
+  previous: string;
+}
+
+/**
+ * 读取工程角色库与往集剧本，供生成剧本时承接设定与前情。
+ * 用户只说"写剧本/写第N集"而不给题材描述时，靠这些上下文续写，避免另起炉灶跑题。
+ */
+async function loadStoryContext(path: string, doc: ScriptsDoc, excludeScriptId?: number): Promise<StoryContext> {
+  let characters = '';
+  try {
+    const charDoc = await readDoc<{ items?: any[] }>(path, 'characters', {});
+    const items = Array.isArray(charDoc?.items) ? charDoc.items : [];
+    characters = items.slice(0, 20).map((c) => {
+      const desc = String(c?.description || c?.appearance || c?.base_appearance || '').replace(/\s+/g, ' ').trim();
+      return `- ${String(c?.name || '未命名角色')}${desc ? `：${desc.slice(0, 120)}` : ''}`;
+    }).join('\n');
+  } catch {
+    characters = '';
+  }
+
+  const prior = doc.scripts
+    .filter((s) => s.id !== excludeScriptId
+      && s.status !== 'failed'
+      && typeof s.content === 'string' && s.content.trim())
+    .sort((a, b) => ((a.episode_number ?? 0) - (b.episode_number ?? 0)) || (a.id - b.id))
+    .slice(-2);
+  const previous = prior.map((s) => {
+    const label = s.episode_number ? `第${s.episode_number}集《${s.title || '未命名'}》` : `《${s.title || '未命名'}》`;
+    const text = s.content.trim();
+    const excerpt = text.length <= 1500 ? text : `${text.slice(0, 500)}\n（中略）\n${text.slice(-900)}`;
+    return `【${label}】\n${excerpt}`;
+  }).join('\n\n');
+
+  return { characters, previous };
+}
+
 /** 输出契约（人格与护栏由 buildWriterSystem 在此前后拼装，此段优先级最高） */
 const SCRIPT_SYSTEM =
   '根据用户提供的题材描述、风格与篇幅要求，创作一集结构完整的中文剧本正文。' +
-  '要求：1) 情节连贯、对白自然、有冲突与推进；2) 出场角色与地点名称前后一致，便于后续拆分为分镜；' +
-  '3) 只输出剧本正文本身，不要输出解释、创作说明、标题编号前缀或 Markdown 代码围栏。';
+  '要求：1) 篇幅必须写满：未指定时按约 2000~3000 字、6~10 场的单集标准创作，' +
+  '每场都要有完整的画面/动作描写与多轮角色对白，严禁只写几行概述就草草收尾；' +
+  '2) 情节连贯、对白自然、有冲突与推进，逐场展开而不是一笔带过；' +
+  '3) 出场角色与地点名称前后一致，并优先沿用给定的工程角色与前情设定，便于后续拆分为分镜；' +
+  '4) 只输出剧本正文本身，不要输出解释、创作说明、标题编号前缀或 Markdown 代码围栏。';
 
-function buildScriptPrompt(body: any): string {
+function buildScriptPrompt(body: any, context?: StoryContext): string {
   const parts: string[] = [];
   if (body?.title) parts.push(`剧本标题：${body.title}`);
-  if (body?.description) parts.push(`题材/故事描述：${body.description}`);
+  if (body?.description) {
+    parts.push(`题材/故事描述：${body.description}`);
+  } else {
+    parts.push('本集未单独提供题材描述：请严格承接下方工程角色与往集前情续写，不得另起炉灶。');
+  }
   if (body?.style) parts.push(`用户附加风格要求：${body.style}`);
-  if (body?.length) parts.push(`篇幅：${body.length}`);
   const ep = Number(body?.episodeNumber) || 1;
   parts.push(`集数：第${ep}集`);
+  const length = body?.length ? String(body.length) : DEFAULT_SCRIPT_LENGTH;
+  parts.push(`篇幅：${length}（文风可以克制，但必须达到该篇幅要求，不得缩写）`);
+  if (context?.characters) parts.push(`【工程角色库（角色名与设定必须沿用，不得改名或臆造）】\n${context.characters}`);
+  if (context?.previous) parts.push(`【往集前情（承接人物、设定与伏笔，不得与前情矛盾或重复开篇）】\n${context.previous}`);
   parts.push('请据此创作完整剧本正文。');
   return parts.join('\n');
 }
@@ -255,7 +310,7 @@ function fallbackScriptTitle(body: any): string {
   return summary.slice(0, 24) || (ep > 0 ? `第${ep}集剧本` : '未命名剧本');
 }
 
-async function generateScriptTitle(body: any, model: OfflineModel): Promise<string> {
+async function generateScriptTitle(body: any, model: OfflineModel, context?: StoryContext): Promise<string> {
   const provided = String(body?.title || '').trim();
   if (provided) return provided.slice(0, 40);
   try {
@@ -264,7 +319,7 @@ async function generateScriptTitle(body: any, model: OfflineModel): Promise<stri
       temperature: 0.4,
       messages: [
         { role: 'system', content: SCRIPT_TITLE_SYSTEM },
-        { role: 'user', content: buildWriterBrief(body) || fallbackScriptTitle(body) },
+        { role: 'user', content: buildWriterBrief(body, context) || fallbackScriptTitle(body) },
       ],
     });
     const firstLine = String(content || '').split('\n').map(line => line.trim()).find(Boolean) || '';
@@ -284,13 +339,16 @@ async function handleGenerate(body: any): Promise<Response> {
   const projectId = body?.projectId ?? null;
   const path = await pathFor(projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
-  const model: OfflineModel | null = await resolveModel(body?.provider || '');
+  const model: OfflineModel | null = await resolveModel(body?.provider || body?.textModel || '');
   if (!model) return jsonResponse({ message: NO_MODEL_MSG }, 400);
+
+  const doc = await loadScripts(path);
+  const storyContext = await loadStoryContext(path, doc, Number(body?.scriptId) || undefined);
 
   // 先定写手（未锁定则选角一次），再以其笔法执笔本集
   const writer = await resolveScriptWriter({
     projectId,
-    brief: buildWriterBrief(body),
+    brief: buildWriterBrief(body, storyContext),
     model,
     force: Boolean(body?.recastWriter ?? body?.forceRecast),
     title: body?.title ? String(body.title) : '',
@@ -309,7 +367,7 @@ async function handleGenerate(body: any): Promise<Response> {
       model,
       messages: [
         { role: 'system', content: system },
-        { role: 'user', content: buildScriptPrompt(body) },
+        { role: 'user', content: buildScriptPrompt(body, storyContext) },
       ],
     });
   } catch (err) {
@@ -318,7 +376,6 @@ async function handleGenerate(body: any): Promise<Response> {
   const content = (gen.content || '').trim();
   if (!content) return jsonResponse({ message: '模型未返回剧本内容' }, 500);
 
-  const doc = await loadScripts(path);
   const id = doc.nextId++;
   // 集数不再强制绑定：仅当显式传入才写入；否则不默认到 1，作为可选参考标签。
   const epRaw = body?.episodeNumber;
@@ -412,8 +469,9 @@ function handleGenerateStream(body: any): Response {
       if (!model) throw new Error(NO_MODEL_MSG);
 
       // 标题是首个对用户可见的成果；完成后立即建稿，绝不等待正文首行。
-      const rawTitle = await generateScriptTitle(body, model);
       const draftDoc = await loadScripts(path);
+      const storyContext = await loadStoryContext(path, draftDoc, Number(body?.scriptId) || undefined);
+      const rawTitle = await generateScriptTitle(body, model, storyContext);
       const id = draftDoc.nextId++;
       scriptId = id;
       const epRaw = body?.episodeNumber;
@@ -452,7 +510,7 @@ function handleGenerateStream(body: any): Response {
       const generationBody = { ...body, title };
       const writer = await resolveScriptWriter({
         projectId,
-        brief: buildWriterBrief(generationBody),
+        brief: buildWriterBrief(generationBody, storyContext),
         model,
         force: Boolean(body?.recastWriter ?? body?.forceRecast),
         title,
@@ -466,7 +524,7 @@ function handleGenerateStream(body: any): Response {
       });
       const messages = [
         { role: 'system', content: system },
-        { role: 'user', content: buildScriptPrompt(generationBody) },
+        { role: 'user', content: buildScriptPrompt(generationBody, storyContext) },
       ];
 
       let usage: any = null;

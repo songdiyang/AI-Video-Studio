@@ -882,7 +882,7 @@ const AnimaticPreview: React.FC<AnimaticPreviewProps> = ({
                   </>
                 )}
                 
-                {/* 关联角色 - 增强芯片显示白膜/服装状态 */}
+                {/* 关联角色 - 增强芯片显示初始状态/服装状态 */}
                 {currentStoryboard.linkedCharacters && currentStoryboard.linkedCharacters.length > 0 && (
                   <span className="text-white/50 text-xs">
                     角色：

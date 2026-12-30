@@ -7,7 +7,7 @@
 //
 // 键：工程绝对路径 projectPath。业务侧多以 Project.id 引用，故提供 resolveLocalPath(id) 适配。
 
-import { loadProjectData, saveProjectData } from './localApi';
+import { loadProjectData, saveProjectData, isTauri } from './localApi';
 import { fetchLocalProjects, isLocalProjectId } from './projects';
 
 /** 本工程数据文档名（对应 data/ 下的文件名） */
@@ -48,12 +48,30 @@ export type LocalDocName = keyof typeof LOCAL_DOCS;
 
 const WRITE_DEBOUNCE_MS = 300;
 
+export interface FlushResult {
+  ok: boolean;
+  written: number;
+  errors: string[];
+}
+
+interface PendingWrite {
+  projectPath: string;
+  file: string;
+  data: unknown;
+  version: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 // projectPath -> doc -> parsed value
 const cache = new Map<string, Map<string, unknown>>();
 // projectPath::doc -> in-flight read promise（并发读去重）
 const inflightReads = new Map<string, Promise<unknown>>();
-// projectPath::doc -> 待写入数据 + 防抖定时器（写合并）
-const pendingWrites = new Map<string, { projectPath: string; file: string; data: unknown; timer: ReturnType<typeof setTimeout> }>();
+// 每文档同时只保留最新一个待写快照（防抖合并）；在途落盘期间的新写入排到下一轮
+const pendingWrites = new Map<string, PendingWrite>();
+// 每文档一条串行落盘链：旧快照晚完成也不会覆盖新快照
+const inflightWrites = new Map<string, Promise<number>>();
+const pendingListeners = new Set<() => void>();
+let writeVersion = 0;
 
 function key(projectPath: string, file: string): string {
   return `${projectPath}::${file}`;
@@ -74,18 +92,90 @@ function cacheSet(projectPath: string, file: string, value: unknown): void {
   docs.set(file, value);
 }
 
-/** 立即把某个待写文档落盘（供 flush / 覆盖写前调用） */
-async function commitWrite(k: string): Promise<void> {
-  const pending = pendingWrites.get(k);
-  if (!pending) return;
-  clearTimeout(pending.timer);
-  pendingWrites.delete(k);
-  try {
-    await saveProjectData(pending.projectPath, pending.file, JSON.stringify(pending.data));
-  } catch (err) {
-    console.error('[localStore] 落盘失败', pending.file, err);
-    throw err;
+function notifyPending(): void {
+  for (const listener of [...pendingListeners]) {
+    try { listener(); } catch (err) { console.warn('[localStore] pending listener failed:', err); }
   }
+}
+
+/** 排空单个文档的待写快照；若落盘期间又有新版本则继续写最新版本。 */
+async function drainKey(k: string): Promise<number> {
+  let written = 0;
+  while (true) {
+    const entry = pendingWrites.get(k);
+    if (!entry) return written;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+    const version = entry.version;
+    try {
+      await saveProjectData(entry.projectPath, entry.file, JSON.stringify(entry.data));
+      written += 1;
+      const latest = pendingWrites.get(k);
+      if (latest && latest.version === version) {
+        pendingWrites.delete(k);
+        notifyPending();
+      }
+    } catch (err) {
+      // 失败时保留最新快照供重试；不自动无限重试，交给下一次写入或显式保存。
+      const latest = pendingWrites.get(k);
+      if (latest?.timer) {
+        clearTimeout(latest.timer);
+        latest.timer = undefined;
+      }
+      console.error('[localStore] 落盘失败', entry.file, err);
+      notifyPending();
+      throw err;
+    }
+  }
+}
+
+function commitKey(k: string): Promise<number> {
+  const running = inflightWrites.get(k);
+  if (running) {
+    // 已有落盘在途：排在它后面再检查一次，保证调用方等到最新版本落盘
+    const next = running.catch(() => 0).then(() => drainKey(k));
+    const tracked = next.finally(() => {
+      if (inflightWrites.get(k) === tracked) inflightWrites.delete(k);
+    });
+    inflightWrites.set(k, tracked);
+    return tracked;
+  }
+  const tracked = drainKey(k).finally(() => {
+    if (inflightWrites.get(k) === tracked) inflightWrites.delete(k);
+  });
+  inflightWrites.set(k, tracked);
+  return tracked;
+}
+
+async function flushWhere(select: (entry: PendingWrite) => boolean): Promise<FlushResult> {
+  const failed = new Map<string, string>();
+  let written = 0;
+  // 落盘期间可能有新写入（如子编辑器二次排空）：最多补扫几轮直到范围清空
+  for (let pass = 0; pass < 4; pass++) {
+    const keys = [...pendingWrites.entries()]
+      .filter(([k, entry]) => select(entry) && !failed.has(k))
+      .map(([k]) => k);
+    if (keys.length === 0) break;
+    let passWrote = 0;
+    await Promise.all(keys.map(async (k) => {
+      try {
+        const n = await commitKey(k);
+        written += n;
+        passWrote += n;
+      } catch (err) {
+        const file = pendingWrites.get(k)?.file || k;
+        failed.set(k, `${file}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }));
+    if (![...pendingWrites.entries()].some(([k, entry]) => select(entry) && !failed.has(k))) break;
+    if (pass > 0 && passWrote === 0) break;
+  }
+  const errors = [...failed.values()];
+  const remaining = [...pendingWrites.entries()].filter(([k, entry]) => select(entry) && !failed.has(k));
+  if (remaining.length > 0) errors.push(`仍有 ${remaining.length} 个文档未完成落盘`);
+  return { ok: errors.length === 0, written, errors };
 }
 
 /**
@@ -121,23 +211,74 @@ export async function readDoc<T>(projectPath: string, doc: LocalDocName, fallbac
 
 /**
  * 写入工程文档（内存缓存即时更新 + 300ms 防抖合并落盘）。
- * 同一文档在防抖窗口内的多次写只保留最后一次。
+ * 同一文档在防抖窗口内的多次写只保留最后一次；在途落盘期间的新写入串行排到下一轮。
  */
 export function writeDoc<T>(projectPath: string, doc: LocalDocName, data: T): void {
   const file = LOCAL_DOCS[doc];
   cacheSet(projectPath, file, data);
   const k = key(projectPath, file);
   const existing = pendingWrites.get(k);
-  if (existing) clearTimeout(existing.timer);
-  const timer = setTimeout(() => {
-    void commitWrite(k).catch(() => {});
+  if (existing?.timer) clearTimeout(existing.timer);
+  const entry: PendingWrite = { projectPath, file, data, version: ++writeVersion };
+  entry.timer = setTimeout(() => {
+    const current = pendingWrites.get(k);
+    if (current === entry) current.timer = undefined;
+    void commitKey(k).catch(() => {});
   }, WRITE_DEBOUNCE_MS);
-  pendingWrites.set(k, { projectPath, file, data, timer });
+  pendingWrites.set(k, entry);
+  notifyPending();
 }
-/** 强制落盘所有待写文档（退出/切工程前调用） */
-export async function flushAll(): Promise<void> {
-  const keys = [...pendingWrites.keys()];
-  await Promise.all(keys.map((k) => commitWrite(k).catch(() => {})));
+
+/** 强制落盘所有待写文档（退出/切工程/手动保存前调用），严格返回失败详情 */
+export async function flushAll(): Promise<FlushResult> {
+  return flushWhere(() => true);
+}
+
+/** 只落盘指定工程的待写文档（切换/关闭工程时使用，避免误写其它工程） */
+export async function flushProject(projectPath: string): Promise<FlushResult> {
+  return flushWhere((entry) => entry.projectPath === projectPath);
+}
+
+/** 浏览器形态下的同步兜底落盘（pagehide/beforeunload 无法等待异步 Promise） */
+export function flushBrowserPendingSync(): number {
+  if (isTauri()) return 0;
+  let written = 0;
+  for (const [k, entry] of [...pendingWrites.entries()]) {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+    try {
+      localStorage.setItem(`local_project_data:${entry.projectPath}:${entry.file}`, JSON.stringify(entry.data));
+      const current = pendingWrites.get(k);
+      if (current && current.version === entry.version) pendingWrites.delete(k);
+      written += 1;
+    } catch (err) {
+      console.warn('[localStore] 浏览器同步落盘失败', entry.file, err);
+    }
+  }
+  if (written > 0) notifyPending();
+  return written;
+}
+
+/** 是否存在尚未落盘的数据（可按工程过滤） */
+export function hasPendingWrites(projectPath?: string | null): boolean {
+  return getPendingWriteCount(projectPath) > 0;
+}
+
+export function getPendingWriteCount(projectPath?: string | null): number {
+  if (!projectPath) return pendingWrites.size;
+  let count = 0;
+  for (const entry of pendingWrites.values()) {
+    if (entry.projectPath === projectPath) count += 1;
+  }
+  return count;
+}
+
+/** 订阅待写队列变化（顶部保存状态/未保存圆点） */
+export function subscribePendingChanges(listener: () => void): () => void {
+  pendingListeners.add(listener);
+  return () => { pendingListeners.delete(listener); };
 }
 
 /**
@@ -147,12 +288,15 @@ export async function flushAll(): Promise<void> {
  */
 export function invalidateProjectCache(projectPath: string): void {
   cache.delete(projectPath);
+  let removed = false;
   for (const [k, pending] of [...pendingWrites.entries()]) {
     if (pending.projectPath === projectPath) {
-      clearTimeout(pending.timer);
+      if (pending.timer) clearTimeout(pending.timer);
       pendingWrites.delete(k);
+      removed = true;
     }
   }
+  if (removed) notifyPending();
 }
 // ==================== project id → path 适配 ====================
 

@@ -434,38 +434,77 @@ function extractAnthropicText(data: any): string {
   return blocks.filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('');
 }
 
+/** 输出 token 缺省上限：OpenAI 兼容厂商普遍支持到 8192，超限时再按报错降级 */
+const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+const FALLBACK_MAX_OUTPUT_TOKENS = 4096;
+/** 各模型被厂商告知的 max_tokens 上限（按 provider:model 缓存，避免每次都先撞一次上限） */
+const maxTokensCaps = new Map<string, number>();
+
+function maxTokensCacheKey(model: OfflineModel): string {
+  return `${model.provider || ''}:${model.model_name || ''}`;
+}
+
+/**
+ * 从「max_tokens 超出厂商上限」类报错里解析允许的最大值；非此类错误返回 null。
+ * 例：integer above maximum value, expected a value <= 4096
+ */
+function parseRejectedMaxTokens(message: string): number | null {
+  if (!/max_tokens|max_completion_tokens/i.test(message)) return null;
+  if (!/max|maximum|exceed|above|too\s+large|limit|超过|上限|最大/i.test(message)) return null;
+  const parsed = message.match(/(?:<=|≤|不超过|above)\s*(\d+)/i);
+  const cap = parsed ? Number(parsed[1]) : NaN;
+  return Number.isFinite(cap) && cap > 0 ? cap : FALLBACK_MAX_OUTPUT_TOKENS;
+}
+
 export async function chatText(opts: {
   model: OfflineModel;
   messages: Array<{ role: string; content: unknown }>;
   temperature?: number;
+  /** 输出 token 上限；缺省 8192，厂商上限更低时自动降级重试 */
+  maxTokens?: number;
 }): Promise<ChatResult> {
   const base = getApiBase(opts.model);
-  // ---- Anthropic messages 协议 ----
-  if (opts.model.api_protocol === 'anthropic') {
-    const { system, messages } = splitAnthropicMessages(opts.messages);
+  const anthropic = opts.model.api_protocol === 'anthropic';
+  const cacheKey = maxTokensCacheKey(opts.model);
+  const startMax = opts.maxTokens ?? maxTokensCaps.get(cacheKey) ?? DEFAULT_MAX_OUTPUT_TOKENS;
+
+  const attempt = async (maxTokens: number): Promise<ChatResult> => {
+    // ---- Anthropic messages 协议 ----
+    if (anthropic) {
+      const { system, messages } = splitAnthropicMessages(opts.messages);
+      const data = await vendorFetch({
+        url: `${base}/messages`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': opts.model.api_key, 'anthropic-version': '2023-06-01' },
+        body: { model: opts.model.model_name, max_tokens: maxTokens, ...(system ? { system } : {}), messages, temperature: opts.temperature ?? 0.7, stream: false },
+      });
+      return { content: extractAnthropicText(data) || data?.output_text || '', usage: extractUsageFromData(data) };
+    }
     const data = await vendorFetch({
-      url: `${base}/messages`,
+      url: `${base}/chat/completions`,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': opts.model.api_key, 'anthropic-version': '2023-06-01' },
-      body: { model: opts.model.model_name, max_tokens: 8192, ...(system ? { system } : {}), messages, temperature: opts.temperature ?? 0.7, stream: false },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.model.api_key}` },
+      body: {
+        model: opts.model.model_name,
+        messages: opts.messages.map((m) => ({ role: m.role, content: toOpenAiContent(m.content) })),
+        max_tokens: maxTokens,
+        temperature: opts.temperature ?? 0.7,
+        stream: false,
+      },
     });
-    return { content: extractAnthropicText(data) || data?.output_text || '', usage: extractUsageFromData(data) };
+    const content =
+      data?.choices?.[0]?.message?.content ?? data?.output_text ?? '';
+    return { content, usage: extractUsageFromData(data) };
+  };
+
+  try {
+    return await attempt(startMax);
+  } catch (err) {
+    const rejected = opts.maxTokens ? null : parseRejectedMaxTokens(toErrorMessage(err) || '');
+    if (!rejected || rejected >= startMax) throw err;
+    maxTokensCaps.set(cacheKey, rejected);
+    return attempt(rejected);
   }
-  const url = `${base}/chat/completions`;
-  const data = await vendorFetch({
-    url,
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.model.api_key}` },
-    body: {
-      model: opts.model.model_name,
-      messages: opts.messages.map((m) => ({ role: m.role, content: toOpenAiContent(m.content) })),
-      temperature: opts.temperature ?? 0.7,
-      stream: false,
-    },
-  });
-  const content =
-    data?.choices?.[0]?.message?.content ?? data?.output_text ?? '';
-  return { content, usage: extractUsageFromData(data) };
 }
 
 /**
@@ -509,6 +548,8 @@ export async function chatTextStream(opts: {
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
+  /** 输出 token 上限；缺省 8192，厂商上限更低时自动降级重试 */
+  maxTokens?: number;
 }): Promise<ChatResult> {
   const { model } = opts;
   const base = getApiBase(model);
@@ -517,136 +558,154 @@ export async function chatTextStream(opts: {
   const headers: Record<string, string> = anthropic
     ? { 'Content-Type': 'application/json', 'x-api-key': model.api_key, 'anthropic-version': '2023-06-01' }
     : { 'Content-Type': 'application/json', Authorization: `Bearer ${model.api_key}` };
-  let bodyStr: string;
-  if (anthropic) {
-    const { system, messages } = splitAnthropicMessages(opts.messages);
-    bodyStr = JSON.stringify({
-      model: model.model_name, max_tokens: 8192, ...(system ? { system } : {}),
-      messages, temperature: opts.temperature ?? 0.7, stream: true,
-    });
-  } else {
-    bodyStr = JSON.stringify({
-      model: model.model_name,
-      messages: opts.messages.map((m) => ({ role: m.role, content: toOpenAiContent(m.content) })),
-      temperature: opts.temperature ?? 0.7,
-      stream: true,
-    });
-  }
+  const cacheKey = maxTokensCacheKey(model);
+  const startMax = opts.maxTokens ?? maxTokensCaps.get(cacheKey) ?? DEFAULT_MAX_OUTPUT_TOKENS;
 
-  let fullContent = '';
-  let usage: ChatResult['usage'] = null;
+  let emittedAny = false;
 
-  const handleEvent = (parsed: any) => {
-    // 厂商在流内回传错误（HTTP 200 但事件带 error）须如实抛出，避免被当成"空回复"
-    if (parsed?.error) {
-      throw new Error(extractErrorMessage(parsed) || extractErrorMessage(JSON.stringify(parsed)) || 'AI 流式返回错误');
+  const run = async (maxTokens: number): Promise<ChatResult> => {
+    let bodyStr: string;
+    if (anthropic) {
+      const { system, messages } = splitAnthropicMessages(opts.messages);
+      bodyStr = JSON.stringify({
+        model: model.model_name, max_tokens: maxTokens, ...(system ? { system } : {}),
+        messages, temperature: opts.temperature ?? 0.7, stream: true,
+      });
+    } else {
+      bodyStr = JSON.stringify({
+        model: model.model_name,
+        messages: opts.messages.map((m) => ({ role: m.role, content: toOpenAiContent(m.content) })),
+        max_tokens: maxTokens,
+        temperature: opts.temperature ?? 0.7,
+        stream: true,
+      });
     }
-    const delta = parsed?.choices?.[0]?.delta?.content
-      || (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta' ? parsed.delta.text || '' : '');
-    const reasoning = parsed?.choices?.[0]?.delta?.reasoning_content || '';
-    if (delta) {
-      fullContent += delta;
-      opts.onDelta?.(delta);
-    }
-    if (reasoning) opts.onReasoning?.(reasoning);
-    if (parsed?.type === 'message_start' && parsed?.message?.usage) {
-      const inTok = Number(parsed.message.usage.input_tokens) || 0;
-      usage = { input_tokens: inTok, output_tokens: 0, total_tokens: inTok };
-    } else if (parsed?.type === 'message_delta' && parsed?.usage) {
-      const outTok = Number(parsed.usage.output_tokens) || 0;
-      const inTok = usage?.input_tokens || 0;
-      usage = { input_tokens: inTok, output_tokens: outTok, total_tokens: inTok + outTok };
-    } else if (parsed?.usage) usage = extractUsageFromData(parsed);
-  };
 
-  // SSE 事件以空行分隔，跨 chunk 截断时缓冲到下一次
-  let buffer = '';
-  const feed = (text: string) => {
-    buffer += text;
-    let boundary = buffer.indexOf('\n\n');
-    while (boundary !== -1) {
-      const block = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
-      let dataLine = '';
-      for (const line of block.split('\n')) {
-        if (line.startsWith('data: ')) dataLine = line.slice(6);
+    let fullContent = '';
+    let usage: ChatResult['usage'] = null;
+
+    const handleEvent = (parsed: any) => {
+      // 厂商在流内回传错误（HTTP 200 但事件带 error）须如实抛出，避免被当成"空回复"
+      if (parsed?.error) {
+        throw new Error(extractErrorMessage(parsed) || extractErrorMessage(JSON.stringify(parsed)) || 'AI 流式返回错误');
       }
-      if (dataLine && dataLine !== '[DONE]') {
-        let parsed: any;
-        try {
-          parsed = JSON.parse(dataLine);
-        } catch {
-          // 忽略非 JSON 行
-          boundary = buffer.indexOf('\n\n');
-          continue;
-        }
-        handleEvent(parsed);
+      const delta = parsed?.choices?.[0]?.delta?.content
+        || (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta' ? parsed.delta.text || '' : '');
+      const reasoning = parsed?.choices?.[0]?.delta?.reasoning_content || '';
+      if (delta) {
+        emittedAny = true;
+        fullContent += delta;
+        opts.onDelta?.(delta);
       }
-      boundary = buffer.indexOf('\n\n');
-    }
-  };
+      if (reasoning) opts.onReasoning?.(reasoning);
+      if (parsed?.type === 'message_start' && parsed?.message?.usage) {
+        const inTok = Number(parsed.message.usage.input_tokens) || 0;
+        usage = { input_tokens: inTok, output_tokens: 0, total_tokens: inTok };
+      } else if (parsed?.type === 'message_delta' && parsed?.usage) {
+        const outTok = Number(parsed.usage.output_tokens) || 0;
+        const inTok = usage?.input_tokens || 0;
+        usage = { input_tokens: inTok, output_tokens: outTok, total_tokens: inTok + outTok };
+      } else if (parsed?.usage) usage = extractUsageFromData(parsed);
+    };
 
-  if (isTauri()) {
-    const { invoke, Channel } = await import('@tauri-apps/api/core');
-    type AiStreamEvent =
-      | { type: 'chunk'; text?: string }
-      | { type: 'error'; status?: number; body?: string }
-      | { type: 'done' };
-    let streamError: unknown = null;
-    let resolveDone: () => void = () => {};
-    const finished = new Promise<void>((resolve) => { resolveDone = resolve; });
-    const channel = new Channel<AiStreamEvent>();
-    channel.onmessage = (evt) => {
-      if (evt?.type === 'chunk' && evt.text) {
-        try {
-          feed(evt.text);
-        } catch (e) {
-          streamError = streamError ?? e;
+    // SSE 事件以空行分隔，跨 chunk 截断时缓冲到下一次
+    let buffer = '';
+    const feed = (text: string) => {
+      buffer += text;
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        let dataLine = '';
+        for (const line of block.split('\n')) {
+          if (line.startsWith('data: ')) dataLine = line.slice(6);
         }
-      } else if (evt?.type === 'error') {
-        let parsed: any = null;
-        try { parsed = JSON.parse(evt.body || ''); } catch { /* 原始文本 */ }
-        streamError = streamError ?? new Error(
-          extractErrorMessage(parsed) || extractErrorMessage(evt.body)
-          || (evt.status ? `API 请求失败 (${evt.status})` : 'AI 流式请求失败'),
-        );
-      } else if (evt?.type === 'done') {
-        resolveDone();
+        if (dataLine && dataLine !== '[DONE]') {
+          let parsed: any;
+          try {
+            parsed = JSON.parse(dataLine);
+          } catch {
+            // 忽略非 JSON 行
+            boundary = buffer.indexOf('\n\n');
+            continue;
+          }
+          handleEvent(parsed);
+        }
+        boundary = buffer.indexOf('\n\n');
       }
     };
-    try {
-      await invoke('ai_proxy_stream', {
-        req: { url, method: 'POST', headers, body: bodyStr },
-        onEvent: channel,
-      });
-    } catch (e) {
-      streamError = streamError ?? e;
+
+    if (isTauri()) {
+      const { invoke, Channel } = await import('@tauri-apps/api/core');
+      type AiStreamEvent =
+        | { type: 'chunk'; text?: string }
+        | { type: 'error'; status?: number; body?: string }
+        | { type: 'done' };
+      let streamError: unknown = null;
+      let resolveDone: () => void = () => {};
+      const finished = new Promise<void>((resolve) => { resolveDone = resolve; });
+      const channel = new Channel<AiStreamEvent>();
+      channel.onmessage = (evt) => {
+        if (evt?.type === 'chunk' && evt.text) {
+          try {
+            feed(evt.text);
+          } catch (e) {
+            streamError = streamError ?? e;
+          }
+        } else if (evt?.type === 'error') {
+          let parsed: any = null;
+          try { parsed = JSON.parse(evt.body || ''); } catch { /* 原始文本 */ }
+          streamError = streamError ?? new Error(
+            extractErrorMessage(parsed) || extractErrorMessage(evt.body)
+            || (evt.status ? `API 请求失败 (${evt.status})` : 'AI 流式请求失败'),
+          );
+        } else if (evt?.type === 'done') {
+          resolveDone();
+        }
+      };
+      try {
+        await invoke('ai_proxy_stream', {
+          req: { url, method: 'POST', headers, body: bodyStr },
+          onEvent: channel,
+        });
+      } catch (e) {
+        streamError = streamError ?? e;
+      }
+      // Done 事件先于命令返回投递；若事件队列延迟，给一个短窗口再收尾
+      await Promise.race([finished, new Promise((r) => setTimeout(r, 1000))]);
+      if (streamError) throw streamError;
+      return { content: fullContent, usage };
     }
-    // Done 事件先于命令返回投递；若事件队列延迟，给一个短窗口再收尾
-    await Promise.race([finished, new Promise((r) => setTimeout(r, 1000))]);
-    if (streamError) throw streamError;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: opts.signal,
+      body: bodyStr,
+    });
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(extractErrorMessage(errText) || `API 请求失败 (${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      feed(decoder.decode(value, { stream: true }));
+    }
     return { content: fullContent, usage };
-  }
+  };
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    signal: opts.signal,
-    body: bodyStr,
-  });
-  if (!res.ok || !res.body) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(extractErrorMessage(errText) || `API 请求失败 (${res.status})`);
+  try {
+    return await run(startMax);
+  } catch (err) {
+    const rejected = opts.maxTokens || emittedAny ? null : parseRejectedMaxTokens(toErrorMessage(err) || '');
+    if (!rejected || rejected >= startMax) throw err;
+    maxTokensCaps.set(cacheKey, rejected);
+    return run(rejected);
   }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    feed(decoder.decode(value, { stream: true }));
-  }
-  return { content: fullContent, usage };
 }
 
 // ==================== 文生图 / 图生图 ====================

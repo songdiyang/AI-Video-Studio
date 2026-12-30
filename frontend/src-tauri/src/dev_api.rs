@@ -1008,7 +1008,12 @@ fn capabilities_body() -> String {
                     "GET  /api/storyboards/project/{projectId}/standalone?episode=",
                     "POST /api/storyboards/add {projectId, episodeNumber?, ...scene}",
                     "PATCH /api/storyboards/{id}/content {projectId, description?, first_frame_prompt?, video_prompt?, location?, characters?, ...}",
-                    "PATCH /api/storyboards/{id}/media {projectId, imageUrl?, startFrame?, endFrame?, videoUrl?}"
+                    "PATCH /api/storyboards/{id}/media {projectId, imageUrl?, startFrame?, endFrame?, videoUrl?}（媒体变化自动记录历史版本；传 null 可清空）",
+                    "GET  /api/storyboards/{id}/frame-history（首尾帧+视频历史版本列表，旧工程自动补录当前版本）",
+                    "PUT  /api/storyboards/{id}/frame-history/restore {batchId?|historyId?}（恢复某历史版本到分镜当前）",
+                    "DELETE /api/storyboards/{id}/frame-history {batchId?|historyId?}（删除非当前历史版本）",
+                    "POST /api/storyboards/{id}/character-check {projectId?, frameUrl?, modelName?}（只判定首帧与角色定妆参考图是否相似）",
+                    "POST /api/storyboards/{id}/character-check {projectId?, fix:true, maxRegenerations?=2, imageModel?, modelName?}（不一致自动重出首帧并复检，重出记入历史）"
                 ]
             },
             {
@@ -1027,7 +1032,7 @@ fn capabilities_body() -> String {
             },
             {
                 "id": "generation",
-                "description": "出帧/出视频/提示词优化等付费工作流（异步 jobId；出帧前有资产就绪门禁）",
+                "description": "出帧/出视频/提示词优化等付费工作流（异步 jobId；出帧前有资产就绪门禁；出视频前自动做角色一致性校验：首帧与角色定妆参考图不相似会自动重出首帧并复检，默认最多 2 次，仍不一致则 400 阻断；params.characterCheck=false 可关闭，characterCheckMaxRetries 可调次数；响应与任务 params.characterCheck 带校验结果）",
                 "endpoints": [
                     "POST /api/workflows {workflowType, projectId, params}",
                     "GET  /api/workflows/{jobId}",
@@ -1040,6 +1045,20 @@ fn capabilities_body() -> String {
                 "description": "已配置的模型目录（含能力类别；密钥不出应用）",
                 "endpoints": [
                     "GET /api/ai-models"
+                ]
+            },
+            {
+                "id": "edits",
+                "description": "剪辑拼接时间线：按分镜/工程素材/URL 拼接片段并裁剪区间，应用内预览，原生 ffmpeg 导出成片",
+                "endpoints": [
+                    "GET  /api/edits?projectId=|projectPath=（列出时间线）",
+                    "POST /api/edits {projectId|projectPath, name?, clips:[{storyboardId|mediaFile|url, inSec?, outSec?, name?, durationSec?}]}",
+                    "GET  /api/edits/{id}",
+                    "PATCH /api/edits/{id} {projectId|projectPath, name?, clips?}（改名/重排/裁剪/增删片段）",
+                    "DELETE /api/edits/{id} {projectId|projectPath}",
+                    "POST /api/edits/{id}/export {projectId|projectPath, resolution?=480p|720p|1080p, quality?=low|medium|high, fps?, outputName?}（同步执行，产物落 <project>/exports/；需本机可用 ffmpeg）",
+                    "POST /__aivs__/ui/preview-edit {editId, projectPath?, autoplay?}（界面打开剪辑预览弹窗）",
+                    "POST /__aivs__/ui/close-preview（关闭剪辑预览弹窗）"
                 ]
             },
             {
@@ -1059,7 +1078,6 @@ fn capabilities_body() -> String {
         "notes": [
             "付费生成需要设置中已配置有效模型密钥；具体费用由厂商计费。",
             "出帧/出视频受资产就绪门禁：角色三视图齐、影棚有图、视频需首帧。",
-            "视频合成/导出目前仍是应用内 UI 动作，尚未纳入本接口。",
             "截图保存于 <app_data>/AI-Video-Studio/dev_shots（保留最近 60 张）；inline=true 时额外返回 base64。",
             "截图是设备像素（含 DPR 缩放），点击坐标 x/y 是 CSS 像素；截图响应里的 viewport 给出 dpr 与视口尺寸，便于换算。",
             "点击为浏览器级可信输入，会真实触发 hover/focus/click；响应 target 为点击位置元素摘要，请用截图核验结果。",

@@ -57,7 +57,6 @@ const ScriptOutlinePlugin: React.FC = () => {
     <ScriptOutlinePanel
       scriptContent={effectiveContent}
       scriptTitle={effectiveTitle}
-      isLoading={state.isLoadingScript}
       projectId={state.currentProjectId}
       episodeNumber={state.currentEpisode}
       scriptId={state.currentScriptId}

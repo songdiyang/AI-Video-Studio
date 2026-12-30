@@ -24,7 +24,7 @@ const bundled = await esbuild.build({
   write: false,
   logLevel: 'silent',
 });
-const { runAgentLoop } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text, 'utf8').toString('base64'));
+const { runAgentLoop, getSettingsOnlyBlockedActions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text, 'utf8').toString('base64'));
 
 /** 假端口工厂：记录调用，按脚本返回规划/执行结果 */
 function makePorts(opts = {}) {
@@ -315,6 +315,163 @@ test('generate_script：行为卡片接管，scriptGenerationHandled 置位', as
   const result = await runAgentLoop(baseInput(), ports);
   assert.equal(calls.scriptStarts, 1);
   assert.equal(result.scriptGenerationHandled, true);
+});
+
+test('换画风对话：误调 generate_script 被拦截，工程设置照常写入并回喂纠偏', async () => {
+  const history = [
+    { role: 'user', content: '换个画风' },
+    { role: 'assistant', content: '你想换成什么样的画风呢？' },
+    { role: 'user', content: '3D写实渲染风（增强惊悚与真实感，类似游戏CG）' },
+  ];
+  const { ports, calls } = makePorts({
+    plans: [
+      {
+        reply: '',
+        suggestions: [
+          { action: 'update_project_settings', label: '更新工程设置', params: { fields: { artStyle: 'render-3d', artStylePrompt: '3D写实渲染风' } } },
+          { action: 'generate_script', label: 'AI生成剧本', params: { projectId: 1, episodeNumber: 2 } },
+        ],
+      },
+      { reply: '已把工程画风切换为 3D 写实渲染风，后续图片/视频都会沿用。', suggestions: [] },
+    ],
+    execute: () => ({ success: true, summary: '工程设置已更新' }),
+  });
+  const result = await runAgentLoop(baseInput({
+    userText: '3D写实渲染风（增强惊悚与真实感，类似游戏CG）',
+    initialHistory: history,
+  }), ports);
+  assert.deepEqual(calls.execute.map((c) => c.action), ['update_project_settings'], '只执行工程设置更新，不执行 generate_script');
+  assert.equal(calls.scriptStarts, 0);
+  assert.equal(result.scriptGenerationHandled, false);
+  const obs = calls.plan[1].messages.find((m) => m.role === 'user' && m.content.includes('【执行结果】'));
+  assert.ok(obs && /系统拦截/.test(obs.content) && /generate_script/.test(obs.content), '必须回喂拦截说明让模型纠偏');
+  assert.match(result.finalContent, /3D 写实渲染风/);
+});
+
+test('换画风对话：仅误调 generate_script 时拦截并继续规划，不收敛成空回复', async () => {
+  const history = [
+    { role: 'user', content: '换个画风' },
+    { role: 'assistant', content: '你想换成什么样的画风呢？' },
+    { role: 'user', content: '日系动漫风' },
+  ];
+  const { ports, calls } = makePorts({
+    plans: [
+      { reply: '', suggestions: [{ action: 'generate_script', label: 'AI生成剧本', params: { projectId: 1 } }] },
+      {
+        reply: '已切换为日系动漫风。',
+        suggestions: [{ action: 'update_project_settings', label: '更新工程设置', params: { fields: { artStyle: 'anime-japanese', artStylePrompt: '日系动漫风' } } }],
+      },
+      { reply: '已切换为日系动漫风，后续图片/视频都会沿用。', suggestions: [] },
+    ],
+    execute: () => ({ success: true, summary: '工程设置已更新' }),
+  });
+  const result = await runAgentLoop(baseInput({ userText: '日系动漫风', initialHistory: history }), ports);
+  assert.deepEqual(calls.execute.map((c) => c.action), ['update_project_settings']);
+  assert.equal(calls.scriptStarts, 0);
+  const interceptNote = calls.plan[1].messages.find((m) => m.role === 'user' && m.content.includes('【系统拦截】'));
+  assert.ok(interceptNote, '拦截后必须回喂模型要求改用 update_project_settings');
+  assert.match(result.finalContent, /日系动漫风/);
+  assert.equal(result.scriptGenerationHandled, false);
+});
+
+test('换画风同时明确要求重写剧本：generate_script 不被拦截', async () => {
+  const history = [
+    { role: 'user', content: '换个画风' },
+    { role: 'assistant', content: '你想换成什么样的画风呢？' },
+    { role: 'user', content: '3D写实渲染风，并重写第2集剧本' },
+  ];
+  const { ports, calls } = makePorts({
+    plans: [
+      { reply: '写剧本', suggestions: [{ action: 'generate_script', label: 'AI生成剧本', params: { projectId: 1, episodeNumber: 2 } }] },
+      { reply: '完成', suggestions: [] },
+    ],
+    execute: () => ({ success: true, summary: '剧本生成中' }),
+  });
+  const result = await runAgentLoop(baseInput({ userText: '3D写实渲染风，并重写第2集剧本', initialHistory: history }), ports);
+  assert.deepEqual(calls.execute.map((c) => c.action), ['generate_script']);
+  assert.equal(calls.scriptStarts, 1);
+  assert.equal(result.scriptGenerationHandled, true);
+});
+
+test('换写手对话：误调 generate_script 被拦截并回喂，只保留设置写回', async () => {
+  const history = [
+    { role: 'user', content: '换个写手' },
+    { role: 'assistant', content: '想换成哪位写手呢？' },
+    { role: 'user', content: '太宰治' },
+  ];
+  const { ports, calls } = makePorts({
+    plans: [
+      {
+        reply: '',
+        suggestions: [
+          { action: 'update_project_settings', label: '更新工程设置', params: { fields: { writerKey: 'dazai' } } },
+          { action: 'generate_script', label: 'AI生成剧本', params: { projectId: 1, episodeNumber: 1 } },
+        ],
+      },
+      { reply: '已把工程写手换成太宰治，只改设置，未重写剧本。', suggestions: [] },
+    ],
+    execute: () => ({ success: true, summary: '工程设置已更新' }),
+  });
+  const result = await runAgentLoop(baseInput({ userText: '太宰治', initialHistory: history }), ports);
+  assert.deepEqual(calls.execute.map((c) => c.action), ['update_project_settings']);
+  assert.equal(calls.scriptStarts, 0);
+  assert.equal(result.scriptGenerationHandled, false);
+  const obs = calls.plan[1].messages.find((m) => m.role === 'user' && m.content.includes('【执行结果】'));
+  assert.ok(obs && /系统拦截/.test(obs.content) && /generate_script/.test(obs.content));
+});
+
+test('改分辨率对话：误调 generate_frame 被拦截，设置更新照常执行', async () => {
+  const { ports, calls } = makePorts({
+    plans: [
+      {
+        reply: '',
+        suggestions: [
+          { action: 'update_project_settings', label: '更新工程设置', params: { fields: { imageResolution: '1080p' } } },
+          { action: 'generate_frame', label: '生成首尾帧', params: { sceneId: 1 } },
+        ],
+      },
+      { reply: '分辨率已改为 1080p。', suggestions: [] },
+    ],
+    execute: () => ({ success: true, summary: '工程设置已更新' }),
+  });
+  const result = await runAgentLoop(baseInput({ userText: '把图片分辨率改成1080p', initialHistory: [{ role: 'user', content: '把图片分辨率改成1080p' }] }), ports);
+  assert.deepEqual(calls.execute.map((c) => c.action), ['update_project_settings']);
+  const obs = calls.plan[1].messages.find((m) => m.role === 'user' && m.content.includes('【执行结果】'));
+  assert.ok(obs && /系统拦截/.test(obs.content) && /generate_frame/.test(obs.content));
+  assert.match(result.finalContent, /1080p/);
+});
+
+test('设置守卫分类：换写手/改分辨率拦截内容生成，明确重写或重新出图时对应放行', () => {
+  const styleHist = [
+    { role: 'user', content: '换个画风' },
+    { role: 'assistant', content: '想换成什么样的画风？' },
+    { role: 'user', content: '3D写实渲染风' },
+  ];
+  const styleBlocked = getSettingsOnlyBlockedActions(styleHist, '3D写实渲染风');
+  assert.ok(styleBlocked.has('generate_script') && styleBlocked.has('generate_frame') && styleBlocked.has('auto_storyboard'));
+
+  const writerHist = [{ role: 'user', content: '我想要太宰治的文辞风格' }];
+  const writerBlocked = getSettingsOnlyBlockedActions(writerHist, '我想要太宰治的文辞风格');
+  assert.ok(writerBlocked.has('generate_script'), '点名写手风格不是写剧本请求');
+  assert.ok(writerBlocked.has('cast_writer'), '点名具体作家时不能交给 cast_writer 按题材另选');
+
+  const autoCastHist = [{ role: 'user', content: '换个写手，按题材帮我选一位' }];
+  const autoCastBlocked = getSettingsOnlyBlockedActions(autoCastHist, '换个写手，按题材帮我选一位');
+  assert.ok(!autoCastBlocked.has('cast_writer'), '未点名、要求按题材选角时放行 cast_writer');
+  assert.ok(autoCastBlocked.has('generate_script'), '换写手仍不能顺手生成剧本');
+
+  const resHist = [{ role: 'user', content: '把图片分辨率改成1080p' }];
+  const resBlocked = getSettingsOnlyBlockedActions(resHist, '把图片分辨率改成1080p');
+  assert.ok(resBlocked.has('generate_frame') && resBlocked.has('generate_script'));
+
+  const combinedImg = [{ role: 'user', content: '换个画风，然后重新出图' }];
+  const imgBlocked = getSettingsOnlyBlockedActions(combinedImg, '换个画风，然后重新出图');
+  assert.ok(!imgBlocked.has('generate_frame'), '明确要求重新出图时放行');
+  assert.ok(imgBlocked.has('generate_script'), '仍未要求写剧本时继续拦截 generate_script');
+
+  const combinedRewrite = [{ role: 'user', content: '换个画风，并重写第2集剧本' }];
+  const rwBlocked = getSettingsOnlyBlockedActions(combinedRewrite, '换个画风，并重写第2集剧本');
+  assert.ok(!rwBlocked.has('generate_script'), '明确要求重写剧本时放行');
 });
 
 test('中断：shouldAbort 为真时不再执行后续动作并立即收敛', async () => {

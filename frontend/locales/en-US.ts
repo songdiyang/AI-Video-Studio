@@ -49,7 +49,7 @@ const enUS: Translations = {
     recentNone: 'No recent projects',
     recentLoading: 'Loading…',
     recentManage: 'Manage all projects…',
-    save: 'Save',
+    save: 'Save Project',
     saveAll: 'Save All',
     closeWindow: 'Close Window',
     undo: 'Undo',
@@ -971,7 +971,7 @@ const enUS: Translations = {
       clear: 'Clear Filter',
     },
     heldProps: {
-      title: 'Held Props from Character States',
+      title: 'Held Props from Initial State Variants',
       createAndGenerate: 'Create prop and generate design',
       selectImageModelFirst: 'Please select an image generation model first',
       propCreated: 'Prop "{name}" created',
@@ -1015,11 +1015,11 @@ const enUS: Translations = {
       script: 'Script',
       assets: 'Assets',
       animatic: 'Animatic Preview',
-      videoComposition: 'Video Composition',
     },
     // Shortcut descriptions
     descriptions: {
       // Global
+      saveProject: 'Save project',
       navigateWorkspace: 'Go to Workspace',
       navigateAssets: 'Go to Assets',
       navigateProjects: 'Go to Projects',
@@ -1051,16 +1051,6 @@ const enUS: Translations = {
       fullscreen: 'Fullscreen preview',
       muteToggle: 'Mute/Unmute',
       closePreview: 'Close preview',
-      // Video Composition
-      prevClip: 'Previous clip',
-      nextClip: 'Next clip',
-      deleteClip: 'Delete selected clip',
-      exportVideo: 'Export video',
-      clearTimeline: 'Clear timeline',
-      zoomIn: 'Zoom in timeline',
-      zoomOut: 'Zoom out timeline',
-      resetZoom: 'Reset zoom',
-      togglePanel: 'Toggle properties panel',
     },
   },
   // Errors
@@ -1239,12 +1229,10 @@ const enUS: Translations = {
     comicDramaTabs: {
       script: 'Script Generation',
       storyboard: 'Storyboard Design',
-      composition: 'Video Composition',
     },
     comic_dramaTabs: {
       script: 'Script Generation',
       storyboard: 'Storyboard Design',
-      composition: 'Video Composition',
     },
     // Manga Workbench tabs
     mangaTabs: {
@@ -1316,10 +1304,6 @@ const enUS: Translations = {
       assetManager: {
         title: 'Asset Manager',
         desc: 'Character turnarounds, scenes, props in one place',
-      },
-      videoComposer: {
-        title: 'Video Composer',
-        desc: 'Timeline editing, audio tracks, subtitles for pro output',
       },
       aiEngine: {
         title: 'AI Engine',

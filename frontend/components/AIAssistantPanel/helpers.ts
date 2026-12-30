@@ -264,6 +264,30 @@ export interface AIAssistantPanelProps {
   onAction?: (action: string, params: any, onProgress?: (label: string) => void) => unknown;
 }
 
+/**
+ * 清理同 id 的重复消息（历史归档曾因并发写入产生「卡片 + 空壳」同 id 记录）。
+ * 重复 id 会破坏 React 列表协调（残留旧消息 DOM），故加载时归并：同 id 保留信息更全的一条。
+ */
+export function dedupeMessagesById(msgs: ChatMessageData[]): ChatMessageData[] {
+  if (!Array.isArray(msgs) || msgs.length <= 1) return msgs;
+  const richness = (m: ChatMessageData): number =>
+    (m.task ? 16 : 0) + (m.ask ? 8 : 0) + (m.attachments?.length ? 4 : 0) + (m.suggestions?.length ? 4 : 0)
+    + (m.steps?.length ? 2 : 0) + (m.reasoning ? 1 : 0) + String(m.content ?? '').length;
+  const indexById = new Map<string, number>();
+  const out: ChatMessageData[] = [];
+  for (const msg of msgs) {
+    const prevIdx = indexById.get(msg.id);
+    if (prevIdx === undefined) {
+      indexById.set(msg.id, out.length);
+      out.push(msg);
+      continue;
+    }
+    // 已是更全版本则丢弃后来的空壳；后来者更全则原位替换（保持时间顺序）
+    if (richness(msg) > richness(out[prevIdx])) out[prevIdx] = msg;
+  }
+  return out;
+}
+
 // ─── Welcome message ────────────────────────────────────────────────
 export const getWelcomeMessage = (hasProject: boolean): ChatMessageData => ({
   id: 'welcome',

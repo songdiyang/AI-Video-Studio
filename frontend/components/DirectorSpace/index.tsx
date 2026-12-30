@@ -7,7 +7,6 @@ import { SceneMetaBar } from '../../views/StoryBoard/ScenePreviewPanel';
 import StoryboardLockButton from '../../views/StoryBoard/components/StoryboardLockButton';
 import { getVideoModelCapabilities } from '../../services/localAI';
 import ContentEditorPanel, { type EditorSaveStatus, type EditorSessionHandle } from '../ContentEditorPanel';
-import { useToast } from '../../contexts/ToastContext';
 
 interface AIModel {
   name: string;
@@ -82,7 +81,6 @@ const TABS = [
 
 const DirectorSpaceSession: React.FC<DirectorSpaceProps> = (props) => {
   const { scene, onRegisterEditor } = props;
-  const { showToast } = useToast();
   const [tab, setTab] = useState<'content' | 'prompts' | 'dialogue'>('content');
   const [promptField, setPromptField] = useState<PromptField>('first');
   const [status, setStatus] = useState<EditorSaveStatus>('idle');
@@ -148,7 +146,6 @@ const DirectorSpaceSession: React.FC<DirectorSpaceProps> = (props) => {
       activeTab={tab}
       onTabChange={id => { void switchTo(() => setTab(id as typeof tab)); }}
       status={status}
-      onSave={async () => { if (await handle.current.flush()) showToast('分镜已保存', 'success'); }}
       actions={<div ref={setActionsTarget} className="flex flex-1 flex-wrap items-center gap-2 min-w-0" />}
     >
       {tab === 'prompts' && (

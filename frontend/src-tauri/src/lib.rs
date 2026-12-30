@@ -8,6 +8,7 @@ mod queue;
 mod secrets;
 mod snapshots;
 mod storage;
+mod video_zip;
 mod windows;
 
 use commands::*;
@@ -128,15 +129,13 @@ pub fn run() {
       get_default_projects_root,
       import_project_package,
       export_project_package,
+      video_zip::export_videos_zip,
+      // 剪辑拼接：原生 ffmpeg 探测与时间线导出
+      media_export::native_ffmpeg_probe,
+      media_export::native_edit_export,
       take_pending_project,
       register_jzp_association,
       night_light::get_night_light_enabled,
-      // 原生 ffmpeg 导出（桌面 sidecar/PATH，替代浏览器 wasm 软编码）
-      media_export::native_ffmpeg_probe,
-      media_export::native_ffmpeg_export,
-      media_export::save_export_file,
-      media_export::save_media_bytes,
-      media_export::export_videos_zip,
       windows::open_project_window,
       windows::claim_project_window,
       

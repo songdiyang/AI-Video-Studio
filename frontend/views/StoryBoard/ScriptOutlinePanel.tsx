@@ -31,7 +31,6 @@ interface OutlineNode {
 interface ScriptOutlinePanelProps {
   scriptContent: string | null;
   scriptTitle?: string;
-  isLoading?: boolean;
   /** 当前项目 ID，用于限定可选参考剧本的范围 */
   projectId?: number | null;
   /** 当前集数，用于在打开标签页时显示 */
@@ -699,7 +698,6 @@ const ScriptUploadDialog: React.FC<ScriptUploadDialogProps> = ({ projectId, defa
 // ==================== 主组件 ====================
 
 const ScriptOutlinePanel: React.FC<ScriptOutlinePanelProps> = ({
-  isLoading,
   projectId,
   scriptId,
   scripts = [],
@@ -718,17 +716,6 @@ const ScriptOutlinePanel: React.FC<ScriptOutlinePanelProps> = ({
   const allowCreate = true;
   // 默认下一集：取现有剧本最大集数 + 1，没有则默认 1
   const nextEpisode = scripts.length > 0 ? Math.max(...scripts.map(s => s.episode_number)) + 1 : 1;
-
-  if (isLoading) {
-    return (
-      <div className="flex-1 flex items-center justify-center h-full">
-        <div className="text-center">
-          <div className="w-6 h-6 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-          <p className="text-xs text-[var(--text-muted)]">加载剧本中...</p>
-        </div>
-      </div>
-    );
-  }
 
   const saveEdit = async () => {
     if (!editing || savingEdit) return;

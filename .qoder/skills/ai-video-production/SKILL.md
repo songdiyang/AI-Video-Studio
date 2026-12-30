@@ -446,11 +446,11 @@ Generate the camera movement prompt for the current shot.
 | 设计图模式 (design_sheet) | 单图展示正面/侧面/背面三视角 turnaround | 16:9 |
 | 独立三视图 (three_views) | 分别生成正面/侧面/背面三张独立图 | 3:4 |
 
-### 6.2 白膜模式 (Base Model)
+### 6.2 初始状态模式 (Base Model)
 
-白膜模式是角色生成的基础——类似游戏建模的 base mesh，穿着统一标准化占位着装（纯白背心 + 纯白短裤），作为后续叠加服装和配饰的纯净基准。
+初始状态模式是角色生成的基础——类似游戏建模的 base mesh，穿着统一标准化占位着装（纯白背心 + 纯白短裤），作为后续叠加服装和配饰的纯净基准。
 
-**白膜着装约束（关键）**：
+**初始状态着装约束（关键）**：
 ```
 male character wearing plain pure white sleeveless tank top and plain pure white short shorts,
 standardized base model outfit, no logos no patterns no text no prints,
@@ -459,7 +459,7 @@ bare arms and legs visible, clean body silhouette, natural skin tone,
 game engine base mesh style
 ```
 
-**白膜规则**：
+**初始状态规则**：
 - 严禁穿着任何其他服装（裙子、外套、披风、长裤、盔甲等）
 - 严禁添加装饰品（首饰、帽子、眼镜、发饰、徽章等）
 - 严禁添加装备（武器、背包、道具、腰带、挂件等）
@@ -477,7 +477,7 @@ game engine base mesh style
 2. 【关键】这是一张角色设定图（Character Design Reference Sheet），需要在同一张图上展示同一角色的正面、侧面、背面三个视角的全身立绘，类似游戏角色的 turnaround reference sheet
 3. 必须包含：character design reference sheet, turnaround, front view, side view, back view, same character, full body, simple clean white background, professional character sheet layout
 4. 【画风一致性】角色的绘制风格必须严格匹配下方「风格要求」。提示词的前几个关键词必须是风格描述词
-5. 【白膜模式】角色必须穿着统一的标准化白膜着装：纯白色无花纹贴身背心 + 纯白色短裤
+5. 【初始状态模式】角色必须穿着统一的标准化初始状态着装：纯白色无花纹贴身背心 + 纯白色短裤
 6. 绝对不要加入任何场景、背景元素、故事情节
 7. 保持中性自然表情
 8. 长度控制在 100-180 个单词
@@ -502,7 +502,7 @@ game engine base mesh style
 2. 【最重要】画面中只能有一个角色，绝对不能出现多个人物、多个角度、多个姿势。禁止使用 "character sheet"、"reference sheet"、"turnaround"、"multiple views"、"multiple poses" 等会导致多人物的关键词
 3. 必须包含：single character, solo, one person, simple clean background, full body, standing pose, even soft lighting
 4. 【画风一致性】提示词前几个关键词必须是风格描述词
-5. {白膜模式则：必须穿着纯白色无花纹贴身背心 + 纯白色短裤 / 否则：必须包含完整外貌特征（服装、发型、体型、配饰、肤色）}
+5. {初始状态模式则：必须穿着纯白色无花纹贴身背心 + 纯白色短裤 / 否则：必须包含完整外貌特征（服装、发型、体型、配饰、肤色）}
 6. 绝对不要加入任何场景、背景元素、故事情节
 7. 保持中性自然表情
 8. 长度控制在 80-150 个单词
@@ -531,13 +531,13 @@ game engine base mesh style
 
 ### 6.7 有参考图时的简化提示词
 
-当已有白膜设定图作为参考时，跳过 LLM 翻译，直接输出英文关键词：
+当已有初始状态设定图作为参考时，跳过 LLM 翻译，直接输出英文关键词：
 
 ```
 match the character face and body identity from the reference image exactly,
 preserve all facial features face shape eye shape eye color skin tone body proportions from reference image,
 keep the same character identity,
-{wearing: 服装描述 / 白膜模式: male/female character wearing plain pure white sleeveless tank top and plain pure white short shorts},
+{wearing: 服装描述 / 初始状态模式: male/female character wearing plain pure white sleeveless tank top and plain pure white short shorts},
 character design reference sheet style, {风格},
 single character, solo, one person, full body,
 {视角姿态},
@@ -584,7 +584,7 @@ simple clean background, even soft lighting, neutral natural expression
 
 ---
 
-{角色外观特征表（含白膜体貌 + 默认服装 + 默认手持道具）}
+{角色外观特征表（含初始状态体貌 + 默认服装 + 默认手持道具）}
 
 【分镜转化要求】
 
@@ -633,9 +633,9 @@ AI 分析前后分镜的环境变化，在分镜 variables_json 中标记 sceneS
 
 从分镜中提取建筑和环境元素，组装为可复用的 studio 资源。
 
-### 7.6 步骤 ⑥：角色白膜批量生成
+### 7.6 步骤 ⑥：角色初始状态批量生成
 
-为新创建的角色的默认状态自动生成白膜设定图（三视图）。
+为新创建的角色自动生成初始状态设定图（三视图）。
 
 ### 7.7 剧本拆集（scriptSplit）
 

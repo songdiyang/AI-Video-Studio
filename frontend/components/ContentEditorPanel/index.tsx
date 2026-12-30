@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Check, Circle, Loader2, Save, AlertCircle, Pencil } from 'lucide-react';
+import { Check, Circle, Loader2, AlertCircle, Pencil } from 'lucide-react';
 import './styles.css';
 
 export type EditorSaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
@@ -28,7 +28,6 @@ export interface ContentEditorPanelProps {
   activeTab: string;
   onTabChange: (id: string) => void;
   status?: EditorSaveStatus;
-  onSave?: () => void | Promise<unknown>;
   actions?: React.ReactNode;
   /** 标题行内联的分镜元数据（角色/道具/影棚/时长等） */
   meta?: React.ReactNode;
@@ -55,7 +54,7 @@ const STATUS_HINTS: Record<EditorSaveStatus, string> = {
 
 /** 统一展示外壳；领域字段、校验、保存与生成均由各编辑器提供。 */
 const ContentEditorPanel: React.FC<ContentEditorPanelProps> = ({
-  title, kind, tabs, activeTab, onTabChange, status = 'idle', onSave,
+  title, kind, tabs, activeTab, onTabChange, status = 'idle',
   actions, meta, extra, onTitleChange, children, className = '',
 }) => {
   const id = useId();
@@ -155,17 +154,11 @@ const ContentEditorPanel: React.FC<ContentEditorPanelProps> = ({
           </button>
         ))}
       </div>
-      <div id={`${id}-content`} className={`content-editor-body${onSave || actions ? ' has-actions' : ''}`} role="tabpanel" aria-labelledby={`${id}-tab-${activeTab}`}>
+      <div id={`${id}-content`} className={`content-editor-body${actions ? ' has-actions' : ''}`} role="tabpanel" aria-labelledby={`${id}-tab-${activeTab}`}>
         {children}
-        {(onSave || actions) && (
+        {actions && (
           <div className="content-editor-actions">
             <div className="content-editor-domain-actions">{actions}</div>
-            {onSave && (
-              <button type="button" className="content-editor-save" disabled={status === 'saving'} onClick={() => { void onSave(); }}>
-                {status === 'saving' ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
-                {status === 'error' ? '重试保存' : '保存'}
-              </button>
-            )}
           </div>
         )}
       </div>

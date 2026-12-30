@@ -4,7 +4,8 @@
 // 的闭包快照。循环内执行 create/update/delete 后，工程真实数据已变，工作台也会把最新
 // 实体推回面板 props，可闭包里的旧清单不会自己更新——模型照着过期清单重复创建、或误判
 // 「角色/分镜不存在」。这里把「每轮请求前重建实体上下文」抽成纯函数，守住两条不变量：
-//   1) 工程级设置/记忆/写手/美术风格沿用发送瞬间的 base（这些不随动作变化，无需重查）；
+//   1) 工程级设置/记忆沿用 base；循环内改过设置（画风/写手/分辨率）时由调用方传最新
+//      settings 覆盖，避免下一轮仍看到「未设置」而重复询问或误触发其它动作；
 //   2) 只替换会被动作改写的实体清单、剧本（按预算截断）与长任务，scenes 由调用方按权威源解析。
 
 /** 剧本内容截断：超出预算保留前缀并标注原长，供上下文构建与多轮刷新共用，避免两处口径漂移。 */
@@ -32,6 +33,8 @@ export interface ResolvedContextFields {
   scenes: any[];
   longTasks: any[];
   maxScriptChars: number;
+  /** 每轮重查的工程级设置（画风/写手/生成参数）；未提供时沿用 base */
+  settings?: Record<string, any>;
 }
 
 /**
@@ -46,6 +49,7 @@ export function refreshAgentContext(
 ): Record<string, any> {
   return {
     ...base,
+    ...(resolved.settings || {}),
     characters: live.characters ?? base.characters,
     locations: live.locations ?? base.locations,
     studios: live.studios ?? base.studios,

@@ -127,7 +127,7 @@ export async function genImageToUrl(opts: {
   nameHint?: string;
   refImageUrls?: string[];
   aspectRatio?: string;
-  /** 白膜/中性基准图不应用工程美术风格（默认应用） */
+  /** 初始状态/中性基准图不应用工程美术风格（默认应用） */
   skipArtStyle?: boolean;
 }): Promise<string> {
   const model = await pickImageModel(opts.imageModel);

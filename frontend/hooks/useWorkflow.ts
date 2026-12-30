@@ -42,6 +42,34 @@ export interface WorkflowJob {
   tasks: WorkflowTask[];
 }
 
+export interface WorkflowMediaResult {
+  url: string;
+  kind: 'video' | 'image';
+}
+
+/** 从工作流终态任务 result_data 提取可展示媒体（视频/图片均在落地后返回持久地址） */
+export function extractWorkflowMedia(job: WorkflowJob | null | undefined): WorkflowMediaResult | null {
+  const tasks = job?.tasks;
+  if (!tasks || tasks.length === 0) return null;
+  for (let i = tasks.length - 1; i >= 0; i--) {
+    const task = tasks[i];
+    if (task.status && task.status !== 'completed') continue;
+    const rd = task.result_data;
+    if (!rd || typeof rd !== 'object') continue;
+    const isVideo = /video/i.test(task.task_type || '') || /video/i.test(job?.workflow_type || '');
+    const keys = isVideo
+      ? ['video_url', 'videoUrl', 'url']
+      : ['imageUrl', 'image_url', 'first_frame_url', 'firstFrameUrl', 'url'];
+    for (const key of keys) {
+      const value = (rd as Record<string, any>)[key];
+      if (typeof value === 'string' && value) {
+        return { url: value, kind: isVideo ? 'video' : 'image' };
+      }
+    }
+  }
+  return null;
+}
+
 interface UseWorkflowOptions {
   /** 轮询间隔（毫秒），默认 500 */
   interval?: number;
@@ -162,8 +190,17 @@ export async function getWorkflowList(options: {
 }
 
 /** 查询项目的活跃（未消费）工作流 */
-export async function getActiveWorkflows(projectId: number): Promise<{ jobs: WorkflowJob[] }> {
-  return fetchApi(`/api/workflows/active?projectId=${projectId}`);
+// 多个 targetMonitor 各自轮询同一接口：并发请求合并为一次，避免重复打满本地 IPC
+const activeWorkflowsInflight = new Map<number, Promise<{ jobs: WorkflowJob[] }>>();
+export function getActiveWorkflows(projectId: number): Promise<{ jobs: WorkflowJob[] }> {
+  const inflight = activeWorkflowsInflight.get(projectId);
+  if (inflight) return inflight;
+  let tracked: Promise<{ jobs: WorkflowJob[] }>;
+  tracked = fetchApi(`/api/workflows/active?projectId=${projectId}`).finally(() => {
+    if (activeWorkflowsInflight.get(projectId) === tracked) activeWorkflowsInflight.delete(projectId);
+  });
+  activeWorkflowsInflight.set(projectId, tracked);
+  return tracked;
 }
 
 /** 标记工作流已消费 */

@@ -8,14 +8,12 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Spinner } from '@heroui/react';
-import { ArrowLeft, Bot } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import StoryBoard from '../StoryBoard';
-import AIModelConfigModal from '../../components/AIModelConfigModal';
 import { useAIModels } from '../../hooks/useAIModels';
 import { useToast } from '../../contexts/ToastContext';
 import { fetchProject, Project } from '../../services/projects';
 import { fetchScriptLibrary } from '../../services/scripts';
-import { useDisclosure } from '@heroui/react';
 import { toErrorMessage } from '../../utils/errorMessage';
 
 interface ScriptRow {
@@ -43,11 +41,6 @@ const StoryBoardPage: React.FC = () => {
   const [currentEpisode, setCurrentEpisode] = useState<number>(1);
 
   const aiModels = useAIModels(project?.id);
-  const {
-    isOpen: isModelConfigOpen,
-    onOpen: openModelConfig,
-    onOpenChange: onModelConfigChange,
-  } = useDisclosure();
 
   // 处理从资源管理页面跳转过来的待编辑资产
   useEffect(() => {
@@ -211,36 +204,6 @@ const StoryBoardPage: React.FC = () => {
 
   return (
     <div className="flex flex-col h-full">
-      {/* 顶部操作栏 */}
-      <div className="flex items-center justify-between px-6 py-3 border-b border-(--border-color) bg-(--bg-nav)">
-        <div className="flex items-center gap-3">
-          <Button
-            size="sm"
-            variant="flat"
-            startContent={<ArrowLeft className="w-4 h-4" />}
-            onPress={() => navigate('/assets')}
-          >
-            返回剧本库
-          </Button>
-          <div className="flex flex-col leading-tight">
-            <span className="text-sm font-semibold text-(--text-primary)">
-              {project.name} · 分镜工作台
-            </span>
-            <span className="text-xs text-(--text-muted)">
-              当前剧本：{scripts.find((s) => s.id === currentScriptId)?.title || `第${currentEpisode}集`}
-            </span>
-          </div>
-        </div>
-        <Button
-          size="sm"
-          variant="flat"
-          startContent={<Bot className="w-4 h-4" />}
-          onPress={openModelConfig}
-        >
-          模型选择
-        </Button>
-      </div>
-
       {/* StoryBoard 主体 */}
       <div className="flex-1 overflow-hidden">
         <StoryBoard
@@ -257,15 +220,6 @@ const StoryBoardPage: React.FC = () => {
           projectSettings={projectSettings}
         />
       </div>
-
-      {/* AI 模型配置弹窗 */}
-      <AIModelConfigModal
-        isOpen={isModelConfigOpen}
-        onOpenChange={onModelConfigChange}
-        models={aiModels.models}
-        selected={aiModels.selected}
-        onSelect={aiModels.setSelected}
-      />
     </div>
   );
 };

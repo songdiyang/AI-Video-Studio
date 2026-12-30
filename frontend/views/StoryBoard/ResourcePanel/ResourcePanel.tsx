@@ -115,7 +115,7 @@ const ResourcePanel: React.FC<ResourcePanelProps & {
     removeMember,
     applyAiCategories,
     clearAiCategories,
-  } = useResourceLibrary(projectId, scriptId);
+  } = useResourceLibrary(projectId);
 
   const dbCharacters = libraryData.characters;
   const dbScenes = libraryData.locations;
@@ -357,7 +357,7 @@ const ResourcePanel: React.FC<ResourcePanelProps & {
   const handleDeleteCharacterFromCard = async (character: Character) => {
     const ok = await confirm({
       title: '删除角色',
-      message: `确定要删除角色「${character.name}」吗？该操作将同步移除其白膜、服装、状态等衍生资源，且不可撤销。已生成的图片/视频不受影响，但从所有分镜中移除该角色绑定。`,
+      message: `确定要删除角色「${character.name}」吗？该操作将同步移除其初始状态、初始状态变种、服装等衍生资源，且不可撤销。已生成的图片/视频不受影响，但从所有分镜中移除该角色绑定。`,
       confirmText: '删除',
       cancelText: '取消',
       type: 'danger',

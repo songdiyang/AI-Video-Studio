@@ -32,7 +32,7 @@ export interface CharacterStateEditorProps extends EmbeddedEditorProps {
   setFormData?: (data: any) => void;
   /** 资源编辑器的固定 actions 槽；undefined 时保留独立操作栏。 */
   actionsPortalTarget?: HTMLElement | null;
-  /** 角色本体字段（描述/标签）由宿主注入，作为「角色」分段与状态同屏编辑。 */
+  /** 角色本体字段（描述/标签）由宿主注入，作为「角色」分段与初始状态变种同屏编辑。 */
   characterMeta?: React.ReactNode;
   beforeGenerate?: () => Promise<boolean>;
   onEditorStatusChange?: (status: EditorSaveStatus, title: string) => void;
@@ -53,7 +53,7 @@ const GENERATION_STATUS_TEXT: Record<string, string> = { idle: '未生成', pend
 /** 三视图键名与中文名：失败重试要能按视图补齐，而不是只能整套重做。 */
 const VIEW_KEYS = [['front', '正面'], ['side', '侧面'], ['back', '背面']] as const;
 type ViewKey = typeof VIEW_KEYS[number][0];
-/** 状态快捷参数：一键写入提示词组合，仍可自由补充 */
+/** 初始状态变种快捷参数：一键写入提示词组合，仍可自由补充 */
 const QUICK_PARAMS: Array<{ key: 'expression' | 'pose' | 'lighting' | 'time_of_day' | 'weather'; label: string; options: string[] }> = [
   { key: 'expression', label: '表情', options: ['平静', '微笑', '大笑', '愤怒', '悲伤', '惊讶', '冷漠', '恐惧', '坚定'] },
   { key: 'pose', label: '姿态', options: ['站立', '坐姿', '行走', '奔跑', '战斗', '回眸', '侧身', '俯身'] },
@@ -115,17 +115,17 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   const makeDraft = (initial: ResourceData, creating = false) => {
     const session = new ResourceDraft(creating ? {} : normalizeState(initial), STATE_FIELDS, async (_patch, snapshot) => {
       if (!characterId) throw new Error('请先保存角色');
-      // 状态与角色本体分别保存，媒体和 equipped_props 等关联数据不进入此白名单。
+      // 初始状态变种与角色本体分别保存，媒体和 equipped_props 等关联数据不进入此白名单。
       const payload = { ...statePayload(snapshot), ...(resolvedProjectId ? { project_id: resolvedProjectId } : {}),
-        // 白膜草稿首次落库必须带基础层标记，否则会被保存成普通状态。
+        // 初始状态草稿首次落库必须带基础层标记，否则会被保存成普通初始状态变种。
         ...(!snapshot.id && snapshot.is_base_model ? { is_base_model: true } : {}) } as ResourceData;
       const saved = snapshot.id ? await updateCharacterState(characterId, snapshot.id, payload)
         : await createCharacterState(characterId, payload);
       // 旧接口可能忽略 costume_id，不能把未落库的选择回灌成 null 并误报成功。
-      // 创建已成功时先保留 ID，重试只更新该状态，避免重复创建。
+      // 创建已成功时先保留 ID，重试只更新该初始状态变种，避免重复创建。
       if (!snapshot.id && saved.id) session.data = { ...session.data, id: saved.id };
       if ((saved.costume_id || null) !== (payload.costume_id || null)) {
-        throw new Error('服务端未保存服装关联；请选择原服装（新状态可清除选择并使用自定义描述）后重试');
+        throw new Error('服务端未保存服装关联；请选择原服装（新初始状态变种可清除选择并使用自定义描述）后重试');
       }
       return normalizeState(saved);
     });
@@ -145,7 +145,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   });
   const flush = useCallback(() => draftRef.current.flush(), []);
   useEffect(() => { onRegisterEditor?.({ flush }); return () => onRegisterEditor?.(null); }, [onRegisterEditor, flush]);
-  useEffect(() => { callbacks.current.onEditorStatusChange?.(draft.status, data.name || (isNew ? '新建状态' : '角色状态')); }, [draft.status, data.name, isNew]);
+  useEffect(() => { callbacks.current.onEditorStatusChange?.(draft.status, data.name || (isNew ? '新建初始状态变种' : '初始状态变种')); }, [draft.status, data.name, isNew]);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; timers.current.forEach(clearTimeout); timers.current.clear(); };
@@ -199,10 +199,10 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       });
       const rows = acceptRows(reconciled, savedCheckpoint);
       if (characterResult.status === 'fulfilled') setCharacter(characterResult.value);
-      else console.warn('[CharacterState] 角色信息加载失败，保留状态列表可用:', characterResult.reason);
+      else console.warn('[CharacterState] 角色信息加载失败，保留初始状态变种列表可用:', characterResult.reason);
       if (wardrobeResult.status === 'fulfilled') setCostumes(wardrobeResult.value.costumes || []);
       else {
-        // 服装是编辑时的可选关联数据，不应拖垮整个状态工作区。
+        // 服装是编辑时的可选关联数据，不应拖垮整个初始状态变种工作区。
         setCostumes([]);
         console.warn('[CharacterState] 服装加载失败，已按无关联服装降级:', wardrobeResult.reason);
       }
@@ -211,7 +211,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
         const first = rows.find(state => state.is_base_model) || rows[0];
         if (first) { const next = makeDraft(first); draftRef.current = next; setDraft(next); }
         else {
-          // 尚无任何状态：先把白膜设定直接呈现出来，可查看可修改，首次保存/生成时落库为基础层。
+          // 尚无任何状态记录：先把初始状态设定直接呈现出来，可查看可修改，首次保存/生成时落库为基础层。
           const char = characterResult.status === 'fulfilled' ? characterResult.value : null;
           const next = makeDraft({
             name: BASE_STATE_NAME, is_base_model: true,
@@ -228,18 +228,18 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
         const current = rows.find(state => state.id === target.data.id);
         if (current) target.receive(normalizeState(current), checkpoint);
       }
-    } catch (error) { if (alive.current && sequence === loadSequence.current) setLoadError(toErrorMessage(error) || '加载角色状态失败'); }
+    } catch (error) { if (alive.current && sequence === loadSequence.current) setLoadError(toErrorMessage(error) || '加载初始状态变种失败'); }
     finally { if (alive.current && sequence === loadSequence.current) setLoading(false); }
   }, [characterId, resolvedProjectId]);
   useEffect(() => { void loadStates(); }, [loadStates]);
   const base = states.find(state => state.is_base_model);
-  // 白膜三视图齐全才算基础层就绪：设定图/单张白膜图只能作为参考，不能直接派生状态。
+  // 初始状态三视图齐全才算基础层就绪：设定图/单张初始状态图只能作为参考，不能直接创建初始状态变种。
   const baseReady = !!(base?.front_view_url && base?.side_view_url && base?.back_view_url);
-  // 资源侧卡片优先展示角色设定图（characters.image_url）；状态页只认角色状态媒体，
-  // 因此在尚未建立白膜时需要一个“角色设定图”回退展示，避免两边视觉不一致。
+  // 资源侧卡片优先展示角色设定图（characters.image_url）；状态页只认初始状态变种媒体，
+  // 因此在尚未建立初始状态时需要一个“角色设定图”回退展示，避免两边视觉不一致。
   const characterImage = character?.image_url || character?.base_model_image_url || character?.concept_image_url || '';
 
-  // 内部选状态、关闭弹窗、复制/激活前都等待同一个 flush；失败不切走。
+  // 内部选初始状态变种、关闭弹窗、复制/激活前都等待同一个 flush；失败不切走。
   const selectState = async (state: CharacterState, open = false) => {
     if (!(await flush()) || !alive.current) return;
     if (draftRef.current.data.id !== state.id) {
@@ -253,8 +253,8 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   const createFromBase = async () => {
     if (disabled || !baseReady || !(await flush()) || !alive.current) return;
     const latestBase = statesRef.current.find(state => state.is_base_model);
-    // 新状态直接继承白膜体貌与表演基准；名称先给默认值，避免自动保存/生成被“名称不能为空”卡住。
-    const next = makeDraft({ character_id: characterId, project_id: resolvedProjectId, name: '新状态', description: '',
+    // 新初始状态变种直接继承初始状态体貌与表演基准；名称先给默认值，避免自动保存/生成被“名称不能为空”卡住。
+    const next = makeDraft({ character_id: characterId, project_id: resolvedProjectId, name: '新初始状态变种', description: '',
       appearance: latestBase?.appearance || character?.base_appearance || character?.appearance || '', outfit: latestBase?.outfit || '', age_stage: latestBase?.age_stage || '',
       personality: latestBase?.personality || character?.personality || '',
       hairstyle: latestBase?.hairstyle || '', accessories: latestBase?.accessories || '', held_props: '', body_elements: latestBase?.body_elements || '',
@@ -266,9 +266,9 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   const closeEditor = async () => { if (await flush() && alive.current) setModalOpen(false); };
 
   /**
-   * 白膜生产流程：角色设定图只是参考，白膜三视图（日常服饰形象）才是基础层。
-   * 没有白膜状态时先创建白膜状态并立即启动三视图生成；
-   * 不把设定图直接当作白膜，也不在白膜三视图完成前开放派生状态的编辑。
+   * 初始状态生产流程：角色设定图只是参考，初始状态三视图（日常服饰形象）才是基础层。
+   * 没有初始状态时先创建初始状态并立即启动三视图生成；
+   * 不把设定图直接当作初始状态，也不在初始状态三视图完成前开放初始状态变种的编辑。
    */
   const generateBaseThreeViews = async () => {
     if (disabled || !characterId || operationBusy || generationBusy) return;
@@ -276,7 +276,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     await runOperation(async () => {
       let baseState = statesRef.current.find(state => state.is_base_model);
       if (!baseState) {
-        // runOperation 已先行 flush 当前草稿；走到这里说明草稿不是白膜（防御兜底）。
+        // runOperation 已先行 flush 当前草稿；走到这里说明草稿不是初始状态（防御兜底）。
         const { state: created } = await ensureBaseModelState(characterId!, { projectId: resolvedProjectId, character, states: statesRef.current });
         baseState = created;
         statesRef.current = [...statesRef.current.filter(item => item.id !== created.id), created];
@@ -300,12 +300,12 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     const updated = await activateCharacterState(characterId!, state.id, resolvedProjectId);
     if (!alive.current) return;
     callbacks.current.onStateActivated?.(updated); await loadStates();
-    showToast(`已切换到「${updated.name}」状态`, 'success');
+    showToast(`已切换到「${updated.name}」`, 'success');
   });
   const duplicate = (state: CharacterState) => runOperation(async () => { await duplicateCharacterState(characterId!, state.id, undefined, resolvedProjectId); await loadStates(); });
   const removeState = (state: CharacterState) => runOperation(async () => {
-    if (state.is_base_model) throw new Error('基础白膜状态不可删除');
-    if (!(await confirm({ title: '删除状态', message: `确定删除「${state.name}」及其参考图？`, type: 'danger', confirmText: '删除' })) || !alive.current) return;
+    if (state.is_base_model) throw new Error('初始状态不可删除');
+    if (!(await confirm({ title: '删除初始状态变种', message: `确定删除「${state.name}」及其参考图？`, type: 'danger', confirmText: '删除' })) || !alive.current) return;
     await deleteCharacterState(characterId!, state.id, resolvedProjectId);
     if (!alive.current) return;
     savedStates.current.delete(state.id);
@@ -342,18 +342,18 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
         setStates(statesRef.current);
       }
       if (state && draftRef.current.data.id === stateId) draftRef.current.media(state);
-      if (state?.generation_status === 'completed') { finishGeneration(key); showToast('角色状态图片生成完成', 'success'); return; }
+      if (state?.generation_status === 'completed') { finishGeneration(key); showToast('初始状态变种图片生成完成', 'success'); return; }
       // 失败原因由服务层回写在记录上，直接转述它，不再笼统报“生成失败请重试”。
-      if (state?.generation_status === 'failed') throw new Error(state.generation_error || '角色状态图片生成失败，可点击重新生成');
+      if (state?.generation_status === 'failed') throw new Error(state.generation_error || '初始状态变种图片生成失败，可点击重新生成');
       if (attempt >= 60) {
-        const error: any = new Error('角色状态图生成超时，请刷新确认结果后再重试');
+        const error: any = new Error('初始状态变种图生成超时，请刷新确认结果后再重试');
         error.code = 'GENERATION_TIMEOUT';
         throw error;
       }
       schedule(() => { void pollGeneration(stateId, key, attempt + 1); }, 5000);
     } catch (error: any) {
       if (alive.current) {
-        const message = error?.message || '角色状态图片生成失败，请重试';
+        const message = error?.message || '初始状态变种图片生成失败，请重试';
         setGenerationErrors(prev => ({ ...prev, [stateId]: message }));
         if (error?.code === 'GENERATION_TIMEOUT') {
           const next = statesRef.current.map(item => item.id === stateId ? { ...item, generation_status: 'failed' as const } : item);
@@ -371,15 +371,15 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     generationLocks.current.add(key); setGenerationBusy(true);
     let started = false;
     try {
-      // 先存角色本体，再排空当前状态；不能把父级复合 flush 传进来形成递归。
+      // 先存角色本体，再排空当前初始状态变种；不能把父级复合 flush 传进来形成递归。
       if (callbacks.current.beforeGenerate && !(await callbacks.current.beforeGenerate())) return;
       if (!(await flush()) || !alive.current) return;
       if (!selected.image) throw new Error('请先在工程设置中选择图像生成模型');
       const state = draftRef.current.data.id === stateId ? draftRef.current.data : statesRef.current.find(item => item.id === stateId);
-      if (!state) throw new Error('请先保存状态');
+      if (!state) throw new Error('请先保存初始状态变种');
       // 生成中且任务未失效才挡住；失效的“生成中”必须允许重新生成，否则点不动。
       if (state.generation_status === 'generating' && !isStaleGeneratingState(state as CharacterState)) return;
-      if (!state.is_base_model && !baseReady) throw new Error('请先生成白膜三视图，再派生状态图');
+      if (!state.is_base_model && !baseReady) throw new Error('请先生成初始状态三视图，再生成初始状态变种图');
       // 保留原有服装/道具就绪校验，由现有生成接口返回 COSTUME_NOT_READY / PROPS_NOT_READY。
       setGenerationErrors(prev => ({ ...prev, [stateId]: '' }));
       // 单视图重做交给服务层按视图补做，其余视图保留已生成的好图。
@@ -390,7 +390,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       if (!alive.current) return;
       setStates(prev => prev.map(item => item.id === stateId ? { ...item, generation_status: 'generating' } : item));
       if (draftRef.current.data.id === stateId) draftRef.current.media({ generation_status: 'generating' });
-      showToast(state.is_base_model ? '白膜设定图生成任务已启动' : '三视图生成任务已启动', 'success');
+      showToast(state.is_base_model ? '初始状态设定图生成任务已启动' : '三视图生成任务已启动', 'success');
       void pollGeneration(stateId, key);
     } catch (error: any) {
       if (alive.current) {
@@ -399,7 +399,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       }
     } finally { if (!started) finishGeneration(key); }
   };
-  /** 批量出图：白膜与生成中的状态不参与；按顺序逐个启动，避免一次打满并发 */
+  /** 批量出图：初始状态与生成中的初始状态变种不参与；按顺序逐个启动，避免一次打满并发 */
   const canBatchState = (state: CharacterState) => !!state.id && !state.is_base_model
     && state.generation_status !== 'generating' && !generationLocks.current.has(`state:${state.id}`);
   const toggleBatch = (stateId: number) => setBatchSelected(prev => {
@@ -418,19 +418,19 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   };
   const generateBatch = async () => runOperation(async () => {
     if (!selected.image) throw new Error('请先在工程设置中选择图像生成模型');
-    if (!baseReady) throw new Error('请先生成白膜三视图，再批量生成状态图');
+    if (!baseReady) throw new Error('请先生成初始状态三视图，再批量生成初始状态变种图');
     const ids = [...batchSelected].filter(stateId => {
       const state = statesRef.current.find(item => item.id === stateId);
       return state ? canBatchState(state) : false;
     });
-    if (!ids.length) throw new Error('没有可生成的状态（白膜与生成中的状态不参与批量）');
+    if (!ids.length) throw new Error('没有可生成的初始状态变种（初始状态与生成中的初始状态变种不参与批量）');
     for (let index = 0; index < ids.length; index += 1) {
       setBatchNotice(`启动中 ${index + 1}/${ids.length}`);
       await generateViews(ids[index]);
     }
     setBatchNotice('');
     setBatchSelected(new Set());
-    showToast(`已启动 ${ids.length} 个状态的三视图生成，进度见各状态卡片`, 'success');
+    showToast(`已启动 ${ids.length} 个初始状态变种的三视图生成，进度见各卡片`, 'success');
   });
   const generateCostume = async (costumeId: number) => {
     const key = `costume:${costumeId}`;
@@ -532,11 +532,11 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     onSelectionChange={keys => { const value = Array.from(keys)[0]; if (value != null) editVoice(key, value); }}>
     {options.map(([value, text]) => <SelectItem key={value} textValue={text}>{text}</SelectItem>)}</Select>;
   const sectionLabel = (text: string) => <div className="content-editor-full-width pt-1 text-[10px] font-medium tracking-wider text-(--text-muted)">{text}</div>;
-  const tagsField = <Input size="sm" variant="flat" labelPlacement="outside" classNames={ASSET_FIELD_CLASS_NAMES} label="状态标签（逗号分隔）" value={tags(data.tags).join(',')} isDisabled={disabled} onValueChange={value => draft.edit({ tags: JSON.stringify(value.split(/[,，]/)) })} />;
+  const tagsField = <Input size="sm" variant="flat" labelPlacement="outside" classNames={ASSET_FIELD_CLASS_NAMES} label="初始状态变种标签（逗号分隔）" value={tags(data.tags).join(',')} isDisabled={disabled} onValueChange={value => draft.edit({ tags: JSON.stringify(value.split(/[,，]/)) })} />;
   const bodyFields = <>
-    {editField('description', '状态描述', true)}
-    {editField('appearance', current.is_base_model ? '白膜形象（含日常服饰）' : '状态外貌（基于白膜调整）', true, false)}
-    {editField('personality', current.is_base_model ? '基础性格（供派生状态继承）' : '状态性格 / 表演方向', true, false)}
+    {editField('description', '初始状态变种描述', true)}
+    {editField('appearance', current.is_base_model ? '初始状态形象（含日常服饰）' : '初始状态变种外貌（基于初始状态调整）', true, false)}
+    {editField('personality', current.is_base_model ? '基础性格（供初始状态变种继承）' : '初始状态变种性格 / 表演方向', true, false)}
     {editField('body_elements', current.is_base_model ? '身体元素（纹身、疤痕等）' : '效果 / 附加描述', true)}
     {tagsField}
   </>;
@@ -629,7 +629,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       assetType={current.is_base_model ? 'character' : 'character_state'}
       assetId={current.is_base_model ? characterId! : current.id}
       disabled={disabled}
-    /> : <p className="text-xs text-(--text-muted)">状态保存后可上传参考图。</p>}
+    /> : <p className="text-xs text-(--text-muted)">初始状态变种保存后可上传参考图。</p>}
   </div>;
   const voiceGrid = <>
     <Input size="sm" labelPlacement="outside" classNames={ASSET_FIELD_CLASS_NAMES} label="音色描述" value={voice.voice_description || ''} onValueChange={value => editVoice('voice_description', value)} isDisabled={disabled} />
@@ -645,27 +645,27 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     <div className="content-editor-full-width"><Button size="sm" variant="flat" isDisabled={!selected.text || analyzingVoice || (!data.id && !isNew)} startContent={<Wand2 size={13} />} onPress={() => { void analyzeVoice(); }}>AI分析音色</Button></div>
   </>;
   const emptyState = <div className="flex min-h-60 flex-col items-center justify-center gap-2 px-4 py-6 text-center">
-    <h5 className="text-sm font-medium">{baseReady ? '选择一个角色状态' : base?.generation_status === 'failed' ? '白膜三视图生成失败' : '先生成白膜三视图'}</h5>
+    <h5 className="text-sm font-medium">{baseReady ? '选择一个初始状态变种' : base?.generation_status === 'failed' ? '初始状态三视图生成失败' : '先生成初始状态三视图'}</h5>
     <p className="max-w-md text-xs leading-relaxed text-(--text-muted)">
       {baseReady
-        ? '从状态列表选择要编辑的状态，或基于白膜创建一个新状态。'
-        : base?.generation_error || '角色设定图只是参考，白膜三视图才是基础层；完成后再派生服装、道具与状态属性。'}
+        ? '从左侧选择一个初始状态变种进行编辑，或基于初始状态新建初始状态变种。'
+        : base?.generation_error || '角色设定图只是参考，初始状态三视图才是基础层；完成后再配置服装、道具与初始状态变种属性。'}
     </p>
     <div className="flex flex-wrap justify-center gap-2">
       {baseReady ? (
-        <Button size="sm" color="primary" startContent={<Plus size={13} />} isDisabled={disabled || operationBusy} onPress={() => { void createFromBase(); }}>基于白膜新建</Button>
+        <Button size="sm" color="primary" startContent={<Plus size={13} />} isDisabled={disabled || operationBusy} onPress={() => { void createFromBase(); }}>新建初始状态变种</Button>
       ) : (
-        <Button size="sm" color="primary" startContent={<Wand2 size={13} />} isDisabled={disabled || operationBusy || generationBusy || !selected.image} onPress={() => { void generateBaseThreeViews(); }}>{base?.generation_status === 'failed' ? '重新生成白膜三视图' : '生成白膜三视图'}</Button>
+        <Button size="sm" color="primary" startContent={<Wand2 size={13} />} isDisabled={disabled || operationBusy || generationBusy || !selected.image} onPress={() => { void generateBaseThreeViews(); }}>{base?.generation_status === 'failed' ? '重新生成初始状态三视图' : '生成初始状态三视图'}</Button>
       )}
-      <Button size="sm" variant="flat" startContent={<RefreshCw size={13} />} isLoading={loading} onPress={() => { void loadStates(); }}>刷新状态</Button>
+      <Button size="sm" variant="flat" startContent={<RefreshCw size={13} />} isLoading={loading} onPress={() => { void loadStates(); }}>刷新初始状态变种</Button>
     </div>
     {!baseReady && !selected.image && <p className="text-[11px] text-amber-400/80">请先在工程设置中选择图像生成模型。</p>}
   </div>;
   const fields = <div className="space-y-2 text-(--text-primary)">
     {draft.error && <p role="alert" className="text-danger text-xs">{draft.error}；草稿已保留，请重试。</p>}
     {data.id || isNew ? <div className="content-editor-fields">
-      {editField('name', '状态名称')}
-      {sectionLabel(current.is_base_model ? '白膜基准' : '体貌与表演')}
+      {editField('name', '初始状态变种名称')}
+      {sectionLabel(current.is_base_model ? '初始状态基准' : '体貌与表演')}
       {bodyFields}
       {!current.is_base_model && <>{sectionLabel('妆面与道具')}{lookFields}{sectionLabel('表演参数')}{actFields}</>}
       {sectionLabel('参考图')}
@@ -678,22 +678,22 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     if (await target.flush() && alive.current && target.data.id) await generateViews(target.data.id);
   };
   const actions = !disabled ? <div className="flex flex-wrap items-center gap-2">
-    <Button size="sm" color="primary" isDisabled={!selected.image || generationBusy || selectedGenerating || (!data.id && !isNew)} startContent={<Wand2 size={13} />} onPress={() => { void generateCurrent(); }}>{`${current.generation_status === 'failed' ? '重新生成' : '生成'}${current.is_base_model ? '白膜三视图' : '状态三视图'}`}</Button>
+    <Button size="sm" color="primary" isDisabled={!selected.image || generationBusy || selectedGenerating || (!data.id && !isNew)} startContent={<Wand2 size={13} />} onPress={() => { void generateCurrent(); }}>{`${current.generation_status === 'failed' ? '重新生成' : '生成'}${current.is_base_model ? '初始状态三视图' : '初始状态变种三视图'}`}</Button>
     {current.id && VIEW_KEYS.map(([view, label]) => <Button key={view} size="sm" isDisabled={!selected.image || generationBusy || selectedGenerating}
       onPress={() => { void generateViews(current.id, view); }}>重新生成{label}</Button>)}
     {currentCostume && !['completed', 'generating'].includes(currentCostume.generation_status || '') && <Button size="sm" isDisabled={!selected.image || generationBusy} onPress={() => { void generateCostume(currentCostume.id); }}>生成关联服装设定图</Button>}
     {!current.is_base_model && <Button size="sm" variant="flat" isDisabled={!selected.text || analyzingVoice || (!data.id && !isNew)} startContent={<Wand2 size={13} />} onPress={() => { void analyzeVoice(); }}>AI分析音色</Button>}
-    {actionsPortalTarget === undefined && <Button size="sm" isDisabled={draft.status === 'saving'} onPress={() => { void flush(); }}>{draft.status === 'error' ? '重试保存状态' : '保存状态'}</Button>}
+    {actionsPortalTarget === undefined && <Button size="sm" isDisabled={draft.status === 'saving'} onPress={() => { void flush(); }}>{draft.status === 'error' ? '重试保存初始状态变种' : '保存初始状态变种'}</Button>}
   </div> : null;
   const stateOperations = (state: CharacterState) => <div className="flex flex-wrap gap-1">
-    {!embedded && <Button size="sm" isDisabled={disabled || operationBusy} startContent={<Edit2 size={12} />} onPress={() => { void selectState(state, true); }}>编辑{state.is_base_model ? '白膜' : '状态'}</Button>}
+    {!embedded && <Button size="sm" isDisabled={disabled || operationBusy} startContent={<Edit2 size={12} />} onPress={() => { void selectState(state, true); }}>编辑{state.is_base_model ? '初始状态' : '初始状态变种'}</Button>}
     {!state.is_active && <Button size="sm" isDisabled={disabled || operationBusy} startContent={<Star size={12} />} onPress={() => { void activate(state); }}>设为当前</Button>}
     {!state.is_base_model && <><Button size="sm" isDisabled={disabled || operationBusy} startContent={<Copy size={12} />} onPress={() => { void duplicate(state); }}>复制</Button>
-      <Button size="sm" isDisabled={disabled || operationBusy || state.generation_status === 'generating'} color="danger" variant="light" startContent={<Trash2 size={12} />} onPress={() => { void removeState(state); }}>删除状态</Button></>}
+      <Button size="sm" isDisabled={disabled || operationBusy || state.generation_status === 'generating'} color="danger" variant="light" startContent={<Trash2 size={12} />} onPress={() => { void removeState(state); }}>删除初始状态变种</Button></>}
   </div>;
   /**
    * 生成失败 / 视图缺张时的重做入口：
-   * 主按钮整套重做（白膜三视图需同源，失败通常是提示词或模型层面问题）；
+   * 主按钮整套重做（初始状态三视图需同源，失败通常是提示词或模型层面问题）；
    * 「补生成某面」只重做缺的那一张，保留已生成的好图，不重复付费。
    */
   const retryActions = (state: CharacterState) => {
@@ -704,7 +704,7 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       || generationBusy || generationLocks.current.has(`state:${state.id}`);
     return <div className="flex flex-wrap items-center gap-1.5">
       <Button size="sm" color="primary" startContent={<RefreshCw size={12} />} isDisabled={busy}
-        onPress={() => { void generateViews(state.id!); }}>{failed ? '重新生成' : '生成'}{state.is_base_model ? '白膜三视图' : '状态三视图'}</Button>
+        onPress={() => { void generateViews(state.id!); }}>{failed ? '重新生成' : '生成'}{state.is_base_model ? '初始状态三视图' : '初始状态变种三视图'}</Button>
       {missing.length > 0 && missing.length < 3 && missing.map(key => <Button key={key} size="sm" variant="flat" isDisabled={busy}
         onPress={() => { void generateViews(state.id!, key); }}>补生成{VIEW_KEYS.find(([k]) => k === key)?.[1]}</Button>)}
     </div>;
@@ -715,12 +715,12 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     const missing = missingViews(state);
     const failed = state.generation_status === 'failed';
     const message = generationErrors[state.id] || state.generation_error || '';
-    // 从未出过图的新状态不该一进来就报“缺视图”：那是待生成提示，不是错误。
+    // 从未出过图的新初始状态变种不该一进来就报“缺视图”：那是待生成提示，不是错误。
     const started = !!(state.image_url || state.front_view_url || state.side_view_url || state.back_view_url);
     if (!failed && !message && !(started && missing.length && state.generation_status !== 'generating')) return null;
     return <div className="space-y-2 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-2">
       <p role="alert" className="text-[11px] leading-relaxed text-red-400">
-        {message || `${state.is_base_model ? '白膜' : '状态'}三视图还缺${missing.map(key => VIEW_KEYS.find(([k]) => k === key)?.[1]).join('、')}`}
+        {message || `${state.is_base_model ? '初始状态' : '初始状态变种'}三视图还缺${missing.map(key => VIEW_KEYS.find(([k]) => k === key)?.[1]).join('、')}`}
       </p>
       {retryActions(state)}
     </div>;
@@ -729,8 +729,8 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
     const creatingCurrent = currentDraft && isNew && !state.id;
     const slides = ([['image_url', '设定图'], ['front_view_url', '正面'], ['side_view_url', '侧面'], ['back_view_url', '背面']] as const)
       .filter(([key]) => state[key]).map(([key, label]) => ({ src: state[key], alt: `${state.name} · ${label}`, label, key }));
-    // 状态尚无媒体时回退到角色设定图：资源侧与角色页使用同一张视觉基准，
-    // 同时明确标注它还不是白膜/状态三视图。
+    // 初始状态变种尚无媒体时回退到角色设定图：资源侧与角色页使用同一张视觉基准，
+    // 同时明确标注它还不是初始状态/初始状态变种三视图。
     if (!slides.length && characterImage) {
       return <div className="space-y-2">
         <div className="flex justify-center">
@@ -738,11 +738,11 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
             <img src={characterImage} alt={`${character?.name || '角色'} · 设定图`} className="max-h-44 max-w-full object-contain" />
           </button>
         </div>
-        <p className="text-center text-[11px] text-(--text-muted)">{creatingCurrent ? '新状态尚未生成三视图，显示角色设定图参考' : state.id ? '当前状态暂无三视图，显示角色设定图参考' : '角色设定图 · 仅作参考，白膜三视图尚未生成'}</p>
+        <p className="text-center text-[11px] text-(--text-muted)">{creatingCurrent ? '新初始状态变种尚未生成三视图，显示角色设定图参考' : state.id ? '当前初始状态变种暂无三视图，显示角色设定图参考' : '角色设定图 · 仅作参考，初始状态三视图尚未生成'}</p>
         {!baseReady && <>
-          <p className="text-center text-[11px] leading-relaxed text-(--text-muted)">白膜是角色的日常服饰三视图（常见形象）；状态 = 白膜形象 + 变动服饰/道具 + 状态属性</p>
+          <p className="text-center text-[11px] leading-relaxed text-(--text-muted)">初始状态是角色的日常服饰三视图（常见形象）；初始状态变种 = 初始状态形象 + 变动服饰/道具 + 初始状态变种属性</p>
           {state.id ? retryNotice(state) : <div className="flex justify-center">
-            <Button size="sm" variant="flat" startContent={<Wand2 size={12} />} isDisabled={disabled || operationBusy || generationBusy || !selected.image} onPress={() => { void generateBaseThreeViews(); }}>生成白膜三视图</Button>
+            <Button size="sm" variant="flat" startContent={<Wand2 size={12} />} isDisabled={disabled || operationBusy || generationBusy || !selected.image} onPress={() => { void generateBaseThreeViews(); }}>生成初始状态三视图</Button>
           </div>}
         </>}
       </div>;
@@ -767,27 +767,27 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
         </div>)}</div>
         : <div className="flex min-h-44 flex-col items-center justify-center gap-2 px-4 text-center text-(--text-muted)">
           <ImageIcon size={26} className="opacity-40" />
-          <p className="text-xs">{creatingCurrent ? '正在新建状态' : !state.id ? (states.length ? '从左侧选择一个状态查看详情' : '尚未建立角色状态') : `暂无「${state.name}」预览图`}</p>
+          <p className="text-xs">{creatingCurrent ? '正在新建初始状态变种' : !state.id ? (states.length ? '从左侧选择一个初始状态变种查看详情' : '尚未建立初始状态变种') : `暂无「${state.name}」预览图`}</p>
           <p className="max-w-sm text-[11px] leading-relaxed opacity-70">
-            {creatingCurrent ? '在下方编辑区填写状态属性，保存后即可生成三视图。' : state.id ? '生成状态三视图后在此预览' : '每个状态都可独立编辑属性、生成三视图、复制或设为当前状态。'}
+            {creatingCurrent ? '在下方编辑区填写初始状态变种属性，保存后即可生成三视图。' : state.id ? '生成初始状态变种三视图后在此预览' : '每个初始状态变种都可独立编辑属性、生成三视图、复制或设为当前初始状态变种。'}
           </p>
           {!state.id && !creatingCurrent && <Button size="sm" color="primary" startContent={baseReady ? <Plus size={12} /> : <Wand2 size={12} />}
             isDisabled={disabled || operationBusy || generationBusy || (!baseReady && !selected.image)}
             onPress={() => { void (baseReady ? createFromBase() : generateBaseThreeViews()); }}>
-            {baseReady ? '基于白膜新建状态' : '生成白膜三视图'}
+            {baseReady ? '新建初始状态变种' : '生成初始状态三视图'}
           </Button>}
         </div>}
       {retryNotice(state)}
       {(state.id || (slides.length > 0 && !disabled)) && <div className="flex items-center justify-between gap-2">
         <span role="status" className="min-w-0">{state.id && <span className={`inline-flex rounded px-1.5 py-0.5 text-[11px] ${generationTone}`}>{GENERATION_STATUS_TEXT[generation]}</span>}</span>
-        {slides.length > 0 && !disabled && <Button size="sm" color="danger" variant="light" isDisabled={operationBusy || state.generation_status === 'generating'} onPress={() => { void deleteViews(state); }}>{state.is_base_model ? '删除白膜设定图' : '删除状态三视图'}</Button>}
+        {slides.length > 0 && !disabled && <Button size="sm" color="danger" variant="light" isDisabled={operationBusy || state.generation_status === 'generating'} onPress={() => { void deleteViews(state); }}>{state.is_base_model ? '删除初始状态设定图' : '删除初始状态变种三视图'}</Button>}
       </div>}
     </div>;
   };
   const filtered = [...states].filter(state => activeCategory === 'all' || categories(state.state_category).includes(activeCategory))
     .sort((a, b) => Number(!!b.is_base_model) - Number(!!a.is_base_model) || (a.sort_order || 0) - (b.sort_order || 0));
   const stateRows = [...states].sort((a, b) => Number(!!b.is_base_model) - Number(!!a.is_base_model) || (a.sort_order || 0) - (b.sort_order || 0));
-  const stateOptions = stateRows.map(state => ({ value: String(state.id), label: `${state.is_base_model ? '白膜 · ' : ''}${state.name || '未命名状态'}` }));
+  const stateOptions = stateRows.map(state => ({ value: String(state.id), label: `${state.is_base_model ? '初始状态 · ' : ''}${state.name || '未命名初始状态变种'}` }));
   const segments: { key: 'body' | 'look' | 'act' | 'refs' | 'voice' | 'role'; label: string }[] = [
     { key: 'body', label: '体貌' },
     ...(!current.is_base_model ? [{ key: 'look' as const, label: '妆面道具' }, { key: 'act' as const, label: '表演' }] : []),
@@ -798,59 +798,59 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
   const activeSegment = segments.some(item => item.key === segment) ? segment : 'body';
   const segmentContent = { body: bodyFields, look: lookFields, act: actFields, refs: refsFields, voice: voiceGrid,
     role: characterMeta ?? <p className="content-editor-full-width text-xs text-(--text-muted)">宿主未注入角色本体字段。</p> }[activeSegment];
-  /** 主从工作区：左栏状态缩略图一键切换，右栏图像优先 + 分段表单，不再长滚动。 */
+  /** 主从工作区：左栏初始状态变种缩略图一键切换，右栏图像优先 + 分段表单，不再长滚动。 */
   const workspace = <div className="flex h-full min-h-0 gap-3 text-(--text-primary)">
     <div className="flex w-44 shrink-0 flex-col gap-1 overflow-y-auto pr-0.5">
       <div className="flex items-center justify-between px-1">
-        <span className="text-[10px] font-medium tracking-wider text-(--text-muted)">状态</span>
+        <span className="text-[10px] font-medium tracking-wider text-(--text-muted)">初始状态变种</span>
         <div className="flex gap-0.5">
-          <Tooltip content="批量生成状态图" placement="bottom">
-            <Button size="sm" variant="light" isIconOnly aria-label="批量生成状态图" isDisabled={disabled || !baseReady || operationBusy} onPress={() => setBatchOpen(true)}><Wand2 size={13} /></Button>
+          <Tooltip content="批量生成初始状态变种图" placement="bottom">
+            <Button size="sm" variant="light" isIconOnly aria-label="批量生成初始状态变种图" isDisabled={disabled || !baseReady || operationBusy} onPress={() => setBatchOpen(true)}><Wand2 size={13} /></Button>
           </Tooltip>
-          <Tooltip content="刷新状态" placement="bottom">
-            <Button size="sm" variant="light" isIconOnly aria-label="刷新状态" isLoading={loading} onPress={() => { void loadStates(); }}><RefreshCw size={13} /></Button>
+          <Tooltip content="刷新初始状态变种" placement="bottom">
+            <Button size="sm" variant="light" isIconOnly aria-label="刷新初始状态变种" isLoading={loading} onPress={() => { void loadStates(); }}><RefreshCw size={13} /></Button>
           </Tooltip>
         </div>
       </div>
       {stateRows.map(state => {
         const thumb = state.front_view_url || state.image_url || characterImage;
         const st = state.generation_status || 'idle';
-        return <button key={state.id} type="button" aria-label={`切换到状态「${state.name}」`} onClick={() => { void selectState(state); }}
+        return <button key={state.id} type="button" aria-label={`切换到初始状态变种「${state.name}」`} onClick={() => { void selectState(state); }}
           className={`flex items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors ${current.id === state.id ? 'bg-(--accent)/10' : 'hover:bg-(--bg-card-hover)'}`}>
           <span className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded bg-(--bg-input)">
             {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" /> : <ImageIcon size={14} className="opacity-40" />}
             <span className={`absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full ${st === 'completed' ? 'bg-emerald-400' : st === 'failed' ? 'bg-red-400' : st === 'generating' ? 'bg-(--accent)' : 'bg-(--text-muted)/40'}`} />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[11px]">{state.is_base_model ? '白膜 · ' : ''}{state.name || '未命名'}</span>
+          <span className="min-w-0 flex-1 truncate text-[11px]">{state.is_base_model ? '初始状态 · ' : ''}{state.name || '未命名'}</span>
           {state.is_active && <Star size={11} className="shrink-0 text-(--accent)" />}
         </button>;
       })}
-      <Button size="sm" variant="flat" startContent={<Plus size={12} />} isDisabled={disabled || !baseReady || operationBusy} onPress={() => { void createFromBase(); }} aria-label="基于白膜新建">新建状态</Button>
+      <Button size="sm" variant="flat" startContent={<Plus size={12} />} isDisabled={disabled || !baseReady || operationBusy} onPress={() => { void createFromBase(); }} aria-label="新建初始状态变种">新建初始状态变种</Button>
     </div>
     <div className="flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
       {loadError && <p role="alert" className="text-xs text-danger">{loadError}（可刷新重试）</p>}
       {draft.error && <p role="alert" className="text-danger text-xs">{draft.error}；草稿已保留，请重试。</p>}
       {data.id || isNew ? <>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Input size="sm" variant="flat" labelPlacement="outside" aria-label="状态名称" classNames={ASSET_FIELD_CLASS_NAMES} className="max-w-52"
+          <Input size="sm" variant="flat" labelPlacement="outside" aria-label="初始状态变种名称" classNames={ASSET_FIELD_CLASS_NAMES} className="max-w-52"
             value={data.name || ''} onValueChange={value => draft.edit({ name: value })} isDisabled={disabled || current.is_base_model} />
-          {current.is_base_model && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400/80">白膜</span>}
+          {current.is_base_model && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400/80">初始状态</span>}
           {current.is_active && <span className="rounded bg-(--accent)/10 px-1.5 py-0.5 text-[10px] text-(--accent)">当前</span>}
           {isNew && !data.id && <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">未保存</span>}
           <span className="text-[10px] text-(--text-muted)">{GENERATION_STATUS_TEXT[current.generation_status || 'idle']}</span>
           <div className="ml-auto flex items-center gap-1">
             <Button size="sm" color="primary" startContent={<Wand2 size={13} />} isDisabled={!selected.image || generationBusy || selectedGenerating || (!data.id && !isNew)} onPress={() => { void generateCurrent(); }}>
-              {`${current.generation_status === 'failed' ? '重新生成' : '生成'}${current.is_base_model ? '白膜三视图' : '三视图'}`}
+              {`${current.generation_status === 'failed' ? '重新生成' : '生成'}${current.is_base_model ? '初始状态三视图' : '初始状态变种三视图'}`}
             </Button>
             {!current.is_active && <Tooltip content="设为当前" placement="bottom">
               <Button size="sm" variant="light" isIconOnly aria-label="设为当前" isDisabled={disabled || operationBusy} onPress={() => { void activate(current); }}><Star size={14} /></Button>
             </Tooltip>}
             {!current.is_base_model && <>
-              <Tooltip content="复制状态" placement="bottom">
-                <Button size="sm" variant="light" isIconOnly aria-label="复制状态" isDisabled={disabled || operationBusy} onPress={() => { void duplicate(current); }}><Copy size={14} /></Button>
+              <Tooltip content="复制初始状态变种" placement="bottom">
+                <Button size="sm" variant="light" isIconOnly aria-label="复制初始状态变种" isDisabled={disabled || operationBusy} onPress={() => { void duplicate(current); }}><Copy size={14} /></Button>
               </Tooltip>
-              <Tooltip content="删除状态" placement="bottom">
-                <Button size="sm" variant="light" color="danger" isIconOnly aria-label="删除状态" isDisabled={disabled || operationBusy || current.generation_status === 'generating'} onPress={() => { void removeState(current); }}><Trash2 size={14} /></Button>
+              <Tooltip content="删除初始状态变种" placement="bottom">
+                <Button size="sm" variant="light" color="danger" isIconOnly aria-label="删除初始状态变种" isDisabled={disabled || operationBusy || current.generation_status === 'generating'} onPress={() => { void removeState(current); }}><Trash2 size={14} /></Button>
               </Tooltip>
             </>}
           </div>
@@ -864,16 +864,16 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       </> : emptyState}
     </div>
   </div>;
-  if (!characterId) return <p className="text-xs text-(--text-muted)">请先保存角色后管理状态。</p>;
+  if (!characterId) return <p className="text-xs text-(--text-muted)">请先保存角色后管理初始状态变种。</p>;
   return <div className={embedded ? 'contents' : 'space-y-2.5 text-(--text-primary)'}>
     {!embedded && <div className="flex flex-wrap items-center gap-2">
       <h4 className="shrink-0 text-sm font-medium">{character?.name || '角色'}</h4>
       <div className="w-44 min-w-28 max-w-[60%]">
         <DropdownSelect
-          label="角色状态"
+          label="初始状态变种"
           value={String(current.id || '')}
           options={stateOptions}
-          placeholder={isNew ? '新建状态' : loading ? '加载中…' : '角色状态'}
+          placeholder={isNew ? '新建初始状态变种' : loading ? '加载中…' : '初始状态变种'}
           disabled={disabled || operationBusy || loading || !stateOptions.length}
           onChange={value => {
             const next = states.find(state => String(state.id) === value);
@@ -883,22 +883,22 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
           className="h-7 rounded-lg text-[11px]"
         />
       </div>
-      {current.is_base_model && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400/80">白膜</span>}
+      {current.is_base_model && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400/80">初始状态</span>}
       {current.is_active && <span className="rounded bg-(--accent)/10 px-1.5 py-0.5 text-[10px] text-(--accent)">当前</span>}
       {isNew && !data.id && <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">未保存</span>}
       <div className="ml-auto flex items-center gap-1">
-        <Tooltip content="基于白膜新建" placement="bottom">
-          <Button size="sm" isIconOnly aria-label="基于白膜新建" isDisabled={disabled || !baseReady || operationBusy} onPress={() => { void createFromBase(); }}>
+        <Tooltip content="新建初始状态变种" placement="bottom">
+          <Button size="sm" isIconOnly aria-label="新建初始状态变种" isDisabled={disabled || !baseReady || operationBusy} onPress={() => { void createFromBase(); }}>
             <Plus size={14} />
           </Button>
         </Tooltip>
-        <Tooltip content="批量生成状态图" placement="bottom">
-          <Button size="sm" variant="light" isIconOnly aria-label="批量生成状态图" isDisabled={disabled || !baseReady || operationBusy} onPress={() => setBatchOpen(true)}>
+        <Tooltip content="批量生成初始状态变种图" placement="bottom">
+          <Button size="sm" variant="light" isIconOnly aria-label="批量生成初始状态变种图" isDisabled={disabled || !baseReady || operationBusy} onPress={() => setBatchOpen(true)}>
             <Wand2 size={14} />
           </Button>
         </Tooltip>
-        <Tooltip content="刷新状态" placement="bottom">
-          <Button size="sm" variant="light" isIconOnly aria-label="刷新状态" isLoading={loading} onPress={() => { void loadStates(); }}>
+        <Tooltip content="刷新初始状态变种" placement="bottom">
+          <Button size="sm" variant="light" isIconOnly aria-label="刷新初始状态变种" isLoading={loading} onPress={() => { void loadStates(); }}>
             <RefreshCw size={14} />
           </Button>
         </Tooltip>
@@ -909,15 +909,15 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
       <div className="flex flex-wrap gap-2">{(['all', ...STATE_CATEGORIES.map(item => item.key)] as const).map(category => <Button key={category} size="sm" variant={activeCategory === category ? 'solid' : 'flat'}
         onPress={() => setActiveCategory(category)}>{category === 'all' ? '全部' : STATE_CATEGORIES.find(item => item.key === category)?.label} ({states.filter(item => category === 'all' || categories(item.state_category).includes(category)).length})</Button>)}</div>
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-(--border-color) bg-(--bg-card)/40 px-2.5 py-2">
-        <span className="text-[11px] font-medium">批量生成状态图</span>
+        <span className="text-[11px] font-medium">批量生成初始状态变种图</span>
         <Button size="sm" variant="flat" isDisabled={disabled || operationBusy} onPress={selectPendingBatch}>全选待生成</Button>
         <Button size="sm" variant="light" isDisabled={disabled || operationBusy || !batchSelected.size} onPress={() => setBatchSelected(new Set())}>清空</Button>
         <Button size="sm" color="primary" isDisabled={disabled || operationBusy || generationBusy || !batchSelected.size || !selected.image || !baseReady} onPress={() => { void generateBatch(); }}>
           {batchSelected.size ? `批量生成所选（${batchSelected.size}）` : '批量生成'}
         </Button>
         {batchNotice && <span className="text-[11px] text-(--accent)">{batchNotice}</span>}
-        {!baseReady && <span className="text-[11px] text-amber-400/80">需先完成白膜三视图</span>}
-        {baseReady && batchSelected.size > 0 && <span className="text-[10px] text-(--text-muted)">白膜与生成中的状态不参与批量</span>}
+        {!baseReady && <span className="text-[11px] text-amber-400/80">需先完成初始状态三视图</span>}
+        {baseReady && batchSelected.size > 0 && <span className="text-[10px] text-(--text-muted)">初始状态与生成中的初始状态变种不参与批量</span>}
       </div>
       {filtered.map(state => <section key={state.id} className="rounded-xl p-3 border border-(--border-color) bg-(--bg-elevated) space-y-2">
         <div className="flex items-center gap-2">
@@ -930,24 +930,24 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
             aria-label={`选择「${state.name}」参与批量生成`}
           />
           <button type="button" className="min-w-0 flex-1 text-left text-sm font-medium" onClick={() => setExpanded(prev => { const next = new Set(prev); if (next.has(state.id)) next.delete(state.id); else next.add(state.id); return next; })}>
-            {state.is_base_model ? '★ 白膜 · ' : ''}{state.name}{state.is_active ? ' · 当前状态' : ''}</button>
+            {state.is_base_model ? '★ 初始状态 · ' : ''}{state.name}{state.is_active ? ' · 当前初始状态变种' : ''}</button>
         </div>
         {stateOperations(state)}
         {expanded.has(state.id) && <>{preview(state)}<p className="text-xs whitespace-pre-wrap">{[state.description, state.age_stage, state.costume_outfit_prompt || state.outfit, state.hairstyle, state.accessories, state.body_elements].filter(Boolean).join('；')}</p>
           <div className="flex flex-wrap gap-2">{tags(state.tags).map((tag, i) => <Chip size="sm" key={`${tag}:${i}`}>{tag}</Chip>)}</div></>}
       </section>)}
-      {!filtered.length && !loading && <p className="text-xs">暂无角色状态。</p>}
-      {!modalOpen && <div className="sticky bottom-0 bg-(--bg-card) p-2"><p className="text-xs mb-1">正在编辑：{data.name || '请选择状态'} · {STATUS_TEXT[draft.status]}</p>{actions}</div>}
+      {!filtered.length && !loading && <p className="text-xs">暂无初始状态变种。</p>}
+      {!modalOpen && <div className="sticky bottom-0 bg-(--bg-card) p-2"><p className="text-xs mb-1">正在编辑：{data.name || '请选择初始状态变种'} · {STATUS_TEXT[draft.status]}</p>{actions}</div>}
       <Modal isOpen={modalOpen} onOpenChange={open => { if (!open) void closeEditor(); }} size="5xl" scrollBehavior="inside" isDismissable={false}>
-        <ModalContent><ModalHeader>{current.is_base_model ? '调整白膜状态' : isNew ? '新建状态' : `编辑状态 · ${data.name}`}</ModalHeader>
+        <ModalContent><ModalHeader>{current.is_base_model ? '调整初始状态' : isNew ? '新建初始状态变种' : `编辑初始状态变种 · ${data.name}`}</ModalHeader>
           <ModalBody style={{ containerType: 'inline-size', containerName: 'content-editor' }}>{fields}</ModalBody><ModalFooter className="flex-wrap">{actions}<Button size="sm" onPress={() => { void closeEditor(); }}>保存并关闭</Button></ModalFooter>
         </ModalContent>
       </Modal>
     </>}
     <Modal isOpen={batchOpen} onOpenChange={setBatchOpen} size="md"><ModalContent>
-      <ModalHeader>批量生成状态图</ModalHeader>
+      <ModalHeader>批量生成初始状态变种图</ModalHeader>
       <ModalBody className="space-y-3">
-        <p className="text-xs text-(--text-muted)">白膜与生成中的状态不参与；勾选后按顺序启动，进度可在状态列表查看。</p>
+        <p className="text-xs text-(--text-muted)">初始状态与生成中的初始状态变种不参与；勾选后按顺序启动，进度可在初始状态变种列表查看。</p>
         <div className="flex gap-2">
           <Button size="sm" variant="flat" isDisabled={operationBusy} onPress={selectPendingBatch}>全选待生成</Button>
           <Button size="sm" variant="light" isDisabled={operationBusy || !batchSelected.size} onPress={() => setBatchSelected(new Set())}>清空</Button>
@@ -971,11 +971,11 @@ const CharacterStateSession: React.FC<CharacterStateEditorProps> = ({ characterI
             </label>
           ))}
           {states.filter(state => !state.is_base_model).length === 0 && (
-            <p className="px-2 py-2 text-xs text-(--text-muted)">暂无派生状态，请先基于白膜新建。</p>
+            <p className="px-2 py-2 text-xs text-(--text-muted)">暂无初始状态变种，请先新建初始状态变种。</p>
           )}
         </div>
         {batchNotice && <p className="text-[11px] text-(--accent)">{batchNotice}</p>}
-        {!baseReady && <p className="text-[11px] text-amber-400/80">需先完成白膜三视图</p>}
+        {!baseReady && <p className="text-[11px] text-amber-400/80">需先完成初始状态三视图</p>}
       </ModalBody>
       <ModalFooter>
         <Button variant="light" onPress={() => setBatchOpen(false)}>关闭</Button>

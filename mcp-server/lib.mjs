@@ -35,6 +35,7 @@ export const DOCS = {
   characterStates: { file: 'character_states.json', listKey: 'items' },
   costumes: { file: 'costumes.json', listKey: 'items' },
   referenceImages: { file: 'reference_images.json', listKey: 'items' },
+  edits: { file: 'edits.json', listKey: 'items' },
   settings: { file: 'project_settings.json', listKey: null },
 };
 
@@ -77,6 +78,50 @@ export function readDevApiInfo() {
   }
   if (!info?.port || !info?.token) throw new Error(`发现文件缺少 port/token：${file}`);
   return { ...info, file };
+}
+
+/**
+ * 调用桌面应用开发者接口。应用未启动/连接失败时返回 null（供工具回退离线直写）；
+ * 超时抛错；HTTP 非 2xx 仍返回 { ok:false, status, data } 由调用方决定如何报错。
+ */
+export async function tryDevApi(method, path, body, timeoutMs = 30000) {
+  let info;
+  try {
+    info = readDevApiInfo();
+  } catch {
+    return null;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`http://127.0.0.1:${info.port}${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${info.token}`,
+      },
+      body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch { data = text.slice(0, 4000); }
+    return { ok: res.ok, status: res.status, data };
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error(`开发者接口超时（${timeoutMs}ms）：${path}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 要求桌面应用在线：离线直接抛出可操作错误 */
+export async function callDevApi(method, path, body, timeoutMs = 30000) {
+  const out = await tryDevApi(method, path, body, timeoutMs);
+  if (!out) {
+    throw new Error(`需要 AI Video Studio 桌面端在线才能执行该操作（${path}）`);
+  }
+  return out;
 }
 
 /** 工程目录校验：必须是含 project.json 的目录；返回规范绝对路径 */
@@ -335,7 +380,7 @@ export function cleanDialogues(input) {
   });
 }
 
-// ==================== 角色状态与属性变量 ====================
+// ==================== 初始状态变种与属性变量 ====================
 
 /** 属性变量归一：数组 / JSON 字符串都接受，落库统一为 JSON 字符串（与应用一致） */
 export function cleanCustomAttributes(input) {
@@ -364,7 +409,7 @@ export function publicState(state) {
   return out;
 }
 
-/** 角色的白膜三视图是否齐备（派生状态的前置条件，与应用一致） */
+/** 角色的初始状态三视图是否齐备（初始状态变种的前置条件，与应用一致） */
 export function baseStateReady(state, characterId) {
   return Boolean(
     state

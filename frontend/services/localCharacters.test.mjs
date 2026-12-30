@@ -52,14 +52,14 @@ const stateUrl = new URL('http://local/api/characters/1/states/2/generate-views'
 const characterUrl = new URL('http://local/api/characters/1/generate-views');
 const now = () => new Date().toISOString();
 
-/** 白膜状态默认文档：三视图只有一张，另两张缺失（模拟上一轮半途失败） */
+/** 初始状态默认文档：三视图只有一张，另两张缺失（模拟上一轮半途失败） */
 function docs(base = {}) {
   return {
     characters: { nextId: 2, items: [{ id: 1, name: '老李', project_id: 1, base_appearance: '黑发青年，身材瘦削', ...base.character }] },
     characterStates: {
       nextId: 5,
       items: [{
-        id: 2, character_id: 1, project_id: 1, name: '白膜', is_base_model: true,
+        id: 2, character_id: 1, project_id: 1, name: '初始状态', is_base_model: true,
         appearance: '黑发青年', front_view_url: 'front.png', side_view_url: '', back_view_url: '',
         image_url: 'front.png', generation_status: 'failed', generation_error: '厂商返回 503',
         generation_job_id: 'job-old', updated_at: now(), ...base.state,
@@ -103,12 +103,20 @@ test('regenerateOnly 解析：缺省全量、按请求取视图、去重、非�
   assert.deepEqual(resolveTargetViews('front'), ['front', 'side', 'back'], '非数组必须退回全量');
 });
 
+test('历史工程初始状态旧称「白膜」：读取列表时归一为初始状态，不改磁盘数据', async () => {
+  reset(docs({ state: { name: '白膜' } }));
+  const res = await routeCharacters(new URL('http://local/api/characters/1/states'), 'GET', null);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.states[0].name, '初始状态');
+  assert.equal(globalThis.__docs.characterStates.items[0].name, '白膜', '读取归一不得回写磁盘');
+});
+
 test('失败后只补缺失视图：正面保留原图，只重做侧面，设定图不回到空图', async () => {
   reset();
   const res = await routeCharacters(stateUrl, 'POST', { imageModel: 'm', regenerateOnly: ['side'] });
   assert.equal(res.status, 200);
   assert.deepEqual((await res.json()).views, ['side'], '回执必须说明本次只做哪几张');
-
   const job = globalThis.__jobs[0];
   assert.equal(job.workflowType, 'character_state_views_generation');
   assert.deepEqual(job.inputParams.views, ['side']);
@@ -117,8 +125,8 @@ test('失败后只补缺失视图：正面保留原图，只重做侧面，设�
   assert.equal(ran.ok, true, ran.error?.message);
   assert.deepEqual(ran.value, { front: 'front.png', side: 'side.png', back: '', views: ['side'] });
   assert.equal(globalThis.__genCalls.length, 1, '按视图重做不该把三张全部再付费生成一次');
-  assert.notEqual(globalThis.__genCalls[0].skipArtStyle, true, '白膜与状态图一样统一应用工程画风（画风由设置注入）');
-  assert.equal(globalThis.__genCalls[0].refImageUrls, undefined, '白膜自身不需要参考图');
+  assert.notEqual(globalThis.__genCalls[0].skipArtStyle, true, '初始状态与初始状态变种图一样统一应用工程画风（画风由设置注入）');
+  assert.equal(globalThis.__genCalls[0].refImageUrls, undefined, '初始状态自身不需要参考图');
 
   const saved = savedState();
   assert.equal(saved.front_view_url, 'front.png', '未请求的视图不得被覆盖');
@@ -128,7 +136,7 @@ test('失败后只补缺失视图：正面保留原图，只重做侧面，设�
   assert.equal(saved.generation_error, null, '成功后必须清掉上一轮失败原因');
 });
 
-test('白膜有参考图时自动传图：旧开关关闭或图片标记禁用也不影响实际调用', async () => {
+test('初始状态有参考图时自动传图：旧开关关闭或图片标记禁用也不影响实际调用', async () => {
   reset(docs({
     character: { use_reference_images: false },
     state: { use_reference_images: false },
@@ -142,7 +150,7 @@ test('白膜有参考图时自动传图：旧开关关闭或图片标记禁用�
   for (const call of globalThis.__genCalls) assert.deepEqual(call.refImageUrls, ['reference.png']);
 });
 
-test('白膜状态参考图优先于旧角色参考图', async () => {
+test('初始状态参考图优先于旧角色参考图', async () => {
   reset(docs({ references: [
     { id: 11, asset_type: 'character', asset_id: 1, image_url: 'character-reference.png' },
     { id: 12, asset_type: 'character_state', asset_id: 2, image_url: 'base-state-reference.png' },
@@ -153,7 +161,7 @@ test('白膜状态参考图优先于旧角色参考图', async () => {
   for (const call of globalThis.__genCalls) assert.deepEqual(call.refImageUrls, ['base-state-reference.png']);
 });
 
-test('白膜没有参考图时只走提示词：旧开关开启也不能凭空传图', async () => {
+test('初始状态没有参考图时只走提示词：旧开关开启也不能凭空传图', async () => {
   reset(docs({ character: { use_reference_images: true }, state: { use_reference_images: true } }));
   await routeCharacters(stateUrl, 'POST', { imageModel: 'm' });
   await runJob(globalThis.__jobs[0]);
@@ -170,7 +178,7 @@ test('角色本体降级生成同样自动使用已上传参考图', async () =>
   for (const call of globalThis.__genCalls) assert.deepEqual(call.refImageUrls, ['reference.png']);
 });
 
-test('派生状态只按白膜是否齐备调用参考图，不再受旧开关影响', async () => {
+test('初始状态变种只按初始状态是否齐备调用参考图，不再受旧开关影响', async () => {
   const doc = docs({
     character: { use_reference_images: false },
     state: { front_view_url: 'front.png', side_view_url: 'side.png', back_view_url: 'back.png', generation_status: 'completed' },
@@ -189,7 +197,7 @@ test('派生状态只按白膜是否齐备调用参考图，不再受旧开关�
   assert.ok(globalThis.__genCalls[2].refImageUrls.includes('front.png'));
 });
 
-test('派生状态参考图优先并保留白膜视角与正面一致性锚点', async () => {
+test('初始状态变种参考图优先并保留初始状态视角与正面一致性锚点', async () => {
   const doc = docs({
     state: { front_view_url: 'front.png', side_view_url: 'side.png', back_view_url: 'back.png', generation_status: 'completed' },
     references: [
@@ -209,17 +217,17 @@ test('派生状态参考图优先并保留白膜视角与正面一致性锚点',
   assert.deepEqual(globalThis.__genCalls[0].refImageUrls, ['state-reference.png', 'front.png']);
   assert.deepEqual(globalThis.__genCalls[1].refImageUrls, ['state-reference.png', 'side.png', 'front.png']);
   assert.deepEqual(globalThis.__genCalls[2].refImageUrls, ['state-reference.png', 'back.png', 'front.png']);
-  assert.match(globalThis.__genCalls[1].prompt, /已上传的状态设定/);
+  assert.match(globalThis.__genCalls[1].prompt, /已上传的初始状态变种设定/);
   assert.ok(globalThis.__genCalls.every(call => !call.refImageUrls.includes('character-reference.png')));
 });
 
-test('复制状态会复制状态参考图且保留原记录', async () => {
+test('复制初始状态变种会复制初始状态变种参考图且保留原记录', async () => {
   const doc = docs({ references: [
     { id: 11, asset_type: 'character', asset_id: 1, image_url: 'character-reference.png' },
     { id: 12, asset_type: 'character_state', asset_id: 2, image_url: 'state-reference.png' },
   ] });
   reset(doc);
-  const res = await routeCharacters(new URL('http://local/api/characters/1/states/2/duplicate'), 'POST', { newName: '白膜副本' });
+  const res = await routeCharacters(new URL('http://local/api/characters/1/states/2/duplicate'), 'POST', { newName: '初始状态副本' });
   assert.equal(res.status, 200);
   const cloneId = (await res.json()).state.id;
   const refs = globalThis.__docs.referenceImages.items;
@@ -231,7 +239,7 @@ test('复制状态会复制状态参考图且保留原记录', async () => {
   assert.notEqual(copied.id, 12);
 });
 
-test('删除状态只清理该状态参考图，不碰角色图和其他状态图', async () => {
+test('删除初始状态变种只清理该初始状态变种参考图，不碰角色图和其他初始状态变种图', async () => {
   reset(docs({ references: [
     { id: 11, asset_type: 'character', asset_id: 1, image_url: 'character-reference.png' },
     { id: 12, asset_type: 'character_state', asset_id: 2, image_url: 'delete-me.png' },
@@ -289,7 +297,7 @@ test('迟到的失败不得接管新一轮生成：任务号不匹配就不回�
   assert.equal(saved.generation_error || '', '', '迟到失败不得写入失败原因');
 });
 
-test('删除白膜图后回到未生成：不能保留已生成/失败，否则界面状态与实际媒体矛盾', async () => {
+test('删除初始状态图后回到未生成：不能保留已生成/失败，否则界面状态与实际媒体矛盾', async () => {
   reset();
   const res = await routeCharacters(new URL('http://local/api/characters/1/states/2/base-model-image'), 'DELETE', null);
   assert.equal(res.status, 200);
@@ -318,7 +326,7 @@ test('删除角色级联清理状态/服装/参考图，不留下孤儿资产', 
   assert.equal(saved.characters.items.length, 0);
   assert.equal(saved.characterStates.items.length, 0);
   assert.deepEqual(saved.costumes.items.map((c) => c.id), [2], '只删该角色的服装');
-  assert.deepEqual(saved.referenceImages.items.map((r) => r.id), [13], '只删角色与状态参考图');
+  assert.deepEqual(saved.referenceImages.items.map((r) => r.id), [13], '只删角色与初始状态变种参考图');
 });
 
 test('删除不存在的角色返回 404，不误删其他数据', async () => {
@@ -354,7 +362,7 @@ test('没有本地工程时返回 400，绝不静默丢弃请求', async () => {
   assert.match((await res.json()).message, /未打开本地工程/);
 });
 
-test('状态快捷参数（表情/姿态/光线/时间/天气/补充）都会进入三视图提示词', () => {
+test('初始状态变种快捷参数（表情/姿态/光线/时间/天气/补充）都会进入三视图提示词', () => {
   const prompts = mod.buildStatePrompts(
     { base_appearance: '七十岁老人' },
     {
@@ -387,22 +395,22 @@ test('用户自定义属性变量进入三视图提示词，数组与 JSON 字�
   assert.ok(!stored.front.includes('白色背景'), '天气类属性应改成呼应氛围的简洁背景');
 });
 
-test('白膜提示词保留日常服饰，只清洗武器与手持剧情道具', () => {
+test('初始状态提示词保留日常服饰，只清洗武器与手持剧情道具', () => {
   const prompts = mod.buildBaseModelPrompts({
     base_appearance: '七十岁老人，瘦，穿深灰色旧毛衣，袖口松垮起球，手上青筋明显，腰里别着一把匕首',
   });
   for (const view of ['front', 'side', 'back']) {
-    assert.ok(prompts[view].includes('旧毛衣'), `${view} 应保留日常服饰（白膜=日常服饰三视图）`);
+    assert.ok(prompts[view].includes('旧毛衣'), `${view} 应保留日常服饰（初始状态=日常服饰三视图）`);
     assert.ok(prompts[view].includes('七十岁老人'), `${view} 应保留体貌`);
     assert.ok(!prompts[view].includes('匕首'), `${view} 不应包含武器`);
   }
 });
 
-test('白膜/状态提示词强调单一视角，不再出现「三视图」拼图指令', () => {
+test('初始状态/初始状态变种提示词强调单一视角，不再出现「三视图」拼图指令', () => {
   const base = mod.buildBaseModelPrompts({ base_appearance: '七十岁老人' });
   for (const view of ['front', 'side', 'back']) {
-    assert.ok(!base[view].includes('三视图'), `白膜 ${view} 不应包含三视图`);
-    assert.ok(base[view].includes('单一视角'), `白膜 ${view} 应包含单一视角`);
+    assert.ok(!base[view].includes('三视图'), `初始状态 ${view} 不应包含三视图`);
+    assert.ok(base[view].includes('单一视角'), `初始状态 ${view} 应包含单一视角`);
   }
   const state = mod.buildStatePrompts({ base_appearance: '七十岁老人' }, { name: '测试' });
   for (const view of ['front', 'side', 'back']) {
@@ -411,7 +419,7 @@ test('白膜/状态提示词强调单一视角，不再出现「三视图」拼�
   }
 });
 
-test('白膜提示词呈现日常形象，仍排除白人台/雕塑效果', () => {
+test('初始状态提示词呈现日常形象，仍排除白人台/雕塑效果', () => {
   const prompts = mod.buildBaseModelPrompts({ base_appearance: '七十岁老人' });
   for (const view of ['front', 'side', 'back']) {
     assert.ok(prompts[view].includes('日常形象'), `${view} 应强调日常形象`);
@@ -420,7 +428,7 @@ test('白膜提示词呈现日常形象，仍排除白人台/雕塑效果', () =
   }
 });
 
-test('存量描述里的画风词不进白膜提示词：画风由工程设置统一注入', () => {
+test('存量描述里的画风词不进初始状态提示词：画风由工程设置统一注入', () => {
   const prompts = mod.buildBaseModelPrompts({
     base_appearance: '3D动画渲染角色，PBR材质，柔和全局光照与体积雾；二十六七岁女人，薄羽绒服，齐耳短发，常用浅色棉被把幼儿包在怀里。',
   });
@@ -431,14 +439,14 @@ test('存量描述里的画风词不进白膜提示词：画风由工程设置�
   }
 });
 
-test('动物角色白膜走动物分支：不套真人模特/素体衣', () => {
+test('动物角色初始状态走动物分支：不套真人模特/素体衣', () => {
   const prompts = mod.buildBaseModelPrompts({
     name: '猫',
     base_appearance: '灰白花色的短毛猫，体型中等偏瘦，四爪与胸口为白色，背与头为灰色虎斑纹，黄绿色眼睛，胡须长而向前，尾巴细长',
   });
   for (const view of ['front', 'side', 'back']) {
     assert.ok(prompts[view].includes('灰白花色的短毛猫'), `${view} 应保留物种体貌`);
-    assert.ok(prompts[view].includes('写实动物摄影'), `${view} 应使用动物白膜`);
+    assert.ok(prompts[view].includes('写实动物摄影'), `${view} 应使用动物初始状态`);
     assert.ok(prompts[view].includes('不拟人化'), `${view} 应禁止拟人化`);
     assert.ok(!prompts[view].includes('真人模特'), `${view} 不应套人形模板`);
     assert.ok(!prompts[view].includes('素体衣'), `${view} 不应穿人类素体衣`);
@@ -449,20 +457,20 @@ test('动物角色白膜走动物分支：不套真人模特/素体衣', () => {
 test('动物背面提示词锁定正背面，并移除会把视角带回正面的五官线索', () => {
   const appearance = '灰白花色的短毛猫，体型中等偏瘦，四爪与胸口为白色，背与头为灰色虎斑纹，黄绿色眼睛，胡须长而向前，尾巴细长';
   const base = mod.buildBaseModelPrompts({ name: '猫', base_appearance: appearance });
-  const state = mod.buildStatePrompts({ name: '猫', base_appearance: appearance }, { name: '白膜', appearance });
-  for (const [name, prompts] of [['白膜', base], ['状态', state]]) {
+  const state = mod.buildStatePrompts({ name: '猫', base_appearance: appearance }, { name: '初始状态', appearance });
+  for (const [name, prompts] of [['初始状态', base], ['状态', state]]) {
     for (const keyword of ['严格正背面', '相机位于动物正后方', '背对镜头', '不要出现眼睛', '面部或胸口', '禁止回眸', '3/4侧身']) {
       assert.ok(prompts.back.includes(keyword), `${name}背面提示词缺少「${keyword}」`);
     }
   }
-  assert.ok(!base.back.includes('黄绿色眼睛'), '白膜背面不应出现正面瞳色线索');
-  assert.ok(!base.back.includes('胡须长而向前'), '白膜背面不应出现正面胡须线索');
-  assert.ok(!base.back.includes('眼睛质感'), '白膜背面不应强调正面眼睛质感');
-  assert.ok(!base.back.includes('五官与瞳色'), '白膜背面不应强调正面五官与瞳色');
-  assert.ok(!base.back.includes('表情中性'), '白膜背面不应要求可见面部表情');
+  assert.ok(!base.back.includes('黄绿色眼睛'), '初始状态背面不应出现正面瞳色线索');
+  assert.ok(!base.back.includes('胡须长而向前'), '初始状态背面不应出现正面胡须线索');
+  assert.ok(!base.back.includes('眼睛质感'), '初始状态背面不应强调正面眼睛质感');
+  assert.ok(!base.back.includes('五官与瞳色'), '初始状态背面不应强调正面五官与瞳色');
+  assert.ok(!base.back.includes('表情中性'), '初始状态背面不应要求可见面部表情');
   assert.ok(!state.back.includes('黄绿色眼睛'), '状态背面不应出现正面瞳色线索');
   assert.ok(!state.back.includes('胡须长而向前'), '状态背面不应出现正面胡须线索');
-  assert.ok(base.front.includes('黄绿色眼睛'), '白膜正面仍应保留瞳色特征');
+  assert.ok(base.front.includes('黄绿色眼睛'), '初始状态正面仍应保留瞳色特征');
   assert.ok(state.front.includes('黄绿色眼睛'), '状态正面仍应保留瞳色特征');
 });
 

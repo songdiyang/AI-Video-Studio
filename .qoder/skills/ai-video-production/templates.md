@@ -2,7 +2,7 @@
 
 ## 角色白底三视图示例
 
-### 白膜设计图 (Character Design Sheet — 单张三视角)
+### 初始状态设计图 (Character Design Sheet — 单张三视角)
 
 ```
 anime style, cel-shaded, clean linework, character design reference sheet, turnaround, front view side view back view, same character, full body, female character wearing plain pure white sleeveless tank top and plain pure white short shorts, standardized base model outfit, no logos no patterns, no accessories, no jewelry, no equipment, no footwear, bare arms and legs visible, clean body silhouette, teenage girl with short black bob haircut and large brown eyes, fair skin, slim athletic build, neutral natural expression, simple clean white background, professional character sheet layout, even soft lighting

@@ -138,11 +138,11 @@ function assertResourcesWritten(result) {
   assert.equal(String(chars[0].project_id), '7', '资源必须归属到剧本所在工程');
 
   const states = globalThis.__store['test://p7#characterStates'].items;
-  assert.equal(states.length, 1, '拆分新建角色时必须同时建立白膜状态');
-  assert.equal(states[0].is_base_model, true, '白膜状态必须标记基础层');
-  assert.equal(states[0].name, '白膜');
+  assert.equal(states.length, 1, '拆分新建角色时必须同时建立初始状态');
+  assert.equal(states[0].is_base_model, true, '初始状态必须标记基础层');
+  assert.equal(states[0].name, '初始状态');
   assert.equal(String(states[0].character_id), String(chars[0].id));
-  assert.equal(states[0].appearance, '寸头，灰夹克，左手拎塑料袋', '白膜形象取拆分产出的日常描述');
+  assert.equal(states[0].appearance, '寸头，灰夹克，左手拎塑料袋', '初始状态形象取拆分产出的日常描述');
   assert.equal(states[0].generation_status, 'idle', '拆分不得自动付费出图');
 
   const studios = globalThis.__store['test://p7#studios'].items;

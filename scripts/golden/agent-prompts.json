@@ -51,6 +51,27 @@
       "mustNotContain": []
     },
     {
+      "id": "art-style-change-settings-only",
+      "description": "换画风只改工程设置，明确禁止借机重写/重新生成剧本与分镜",
+      "context": { "artStyle": "render-3d", "artStylePrompt": "3D写实渲染风" },
+      "mustContain": ["换个画风", "update_project_settings", "严禁", "generate_script", "只改设置"],
+      "mustNotContain": []
+    },
+    {
+      "id": "writer-change-settings-only",
+      "description": "换写手只改写手设置：点名作家按映射表写 writerKey，不让 cast_writer 另选、不重写剧本",
+      "context": { "writerKey": "kawabata", "writerName": "川端康成", "writerStylePrompt": "短句留白" },
+      "mustContain": ["【可用代笔写手（名称→writerKey）】", "太宰治=dazai", "不重写已有剧本", "不得交给 cast_writer 另选", "update_project_settings{writerKey}"],
+      "mustNotContain": []
+    },
+    {
+      "id": "update-project-no-art-style",
+      "description": "update_project 不再宣称支持 art_style，避免改画风误调项目信息更新而静默无效",
+      "context": {},
+      "mustContain": ["update_project：更新项目信息。params:{fields:{name?, description?}}", "改画风/美术风格请用 update_project_settings"],
+      "mustNotContain": ["description\\?, art_style\\?"]
+    },
+    {
       "id": "scenes-context",
       "description": "分镜清单注入（id/描述可被模型引用）",
       "context": {

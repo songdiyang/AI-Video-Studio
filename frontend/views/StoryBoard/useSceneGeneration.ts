@@ -153,6 +153,22 @@ export function useSceneGeneration({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]); // recoverTasks 是稳定的函数，不需要添加到依赖
 
+  // 出视频前置的角色一致性校验可能自动重出首帧：监听修复事件即时刷新工作台画面
+  useEffect(() => {
+    const onFrameRegenerated = (e: Event) => {
+      const detail = (e as CustomEvent).detail || {};
+      const sid = Number(detail.storyboardId);
+      const url = String(detail.firstFrameUrl || '').trim();
+      if (!Number.isFinite(sid) || !url) return;
+      const fresh = bustCache(url);
+      setScenes((prev) => prev.map((s) => (
+        s.id === sid ? { ...s, startFrame: fresh, imageUrl: fresh } : s
+      )));
+    };
+    window.addEventListener('aivs:frame-regenerated', onFrameRegenerated as EventListener);
+    return () => window.removeEventListener('aivs:frame-regenerated', onFrameRegenerated as EventListener);
+  }, [setScenes]);
+
   // 监听任务完成/失败 → 更新 scene 状态 + 保存数据库
   useEffect(() => {
     for (const [key, task] of Object.entries(tasks) as [string, TaskState][]) {

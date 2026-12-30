@@ -10,7 +10,7 @@
 // UI 预检、工作流执行、批量生成、智能体动作全部读同一口径。
 //
 // 就绪口径（与资源面板/分镜元数据条一致）：
-//  - 角色：白膜正/侧/背三视图齐才算就绪，参考图取「当前激活状态正面图 → 白膜正面图 → 设定图」；
+//  - 角色：初始状态正/侧/背三视图齐才算就绪，参考图取「当前激活状态正面图 → 初始状态正面图 → 设定图」；
 //  - 影棚：九宫组装图 → 封面图 → 主环境图，三者全无视为未出图；
 //  - 道具：库里存在该道具却没图视为阻断；名称不在道具库视为单镜头临时物件，只警告
 //    （拆分口径本就要求道具跨 2 个镜头才入库，临时物件不该阻断出图）。
@@ -65,7 +65,7 @@ interface CharacterAsset {
   name: string;
   views: { front: string; side: string; back: string };
   refUrl: string;
-  /** 白膜状态的生成终态：拦住分镜时要能说清是“还没生成”、“生成中”还是“失败可重做” */
+  /** 初始状态的生成终态：拦住分镜时要能说清是“还没生成”、“生成中”还是“失败可重做” */
   baseStatus?: string;
   /** 上一轮失败原因（服务层回写） */
   baseError?: string;
@@ -94,7 +94,7 @@ export const REFERENCE_CLAUSE_MARK = '【参考图指代】';
 const MAX_REFERENCE_IMAGES = 8;
 
 // ==================== 非角色群体词过滤 ====================
-// 与拆分/后端 characterFilter 口径一致：这类词没有「角色资产」可言，不该要求白膜。
+// 与拆分/后端 characterFilter 口径一致：这类词没有「角色资产」可言，不该要求初始状态。
 const NON_CHARACTER_TERMS = new Set([
   '人群', '路人', '群众', '众人', '行人', '观众', '围观者', '人们',
   '群演', '背景人物', '旁人', '陌生人', '过客', '游客', '旅客',
@@ -185,10 +185,10 @@ export function evaluateShot(shot: ShotAssets, snapshot: AssetSnapshot, type: Re
     if (!(front && side && back)) {
       // 同一句“缺图”掩盖了三种完全不同的下一步：等任务、重做、或首次生成。
       const tail = asset.baseStatus === 'failed'
-        ? `白膜上一轮生成失败${asset.baseError ? `：${asset.baseError}` : ''}，可重新生成`
+        ? `初始状态上一轮生成失败${asset.baseError ? `：${asset.baseError}` : ''}，可重新生成`
         : asset.baseStatus === 'generating'
-          ? '白膜三视图仍在生成中，请等当前任务结束'
-          : '尚未生成白膜三视图';
+          ? '初始状态三视图仍在生成中，请等当前任务结束'
+          : '尚未生成初始状态三视图';
       issues.push({ type: 'character_views_missing', message: `角色「${name}」${tail}（正/侧/背缺一不可）`, blocking: true, asset: assetRef('character', asset) });
       continue;
     }
@@ -276,7 +276,7 @@ function sameProject(it: any, projectId: number | null): boolean {
   return projectId == null || String(it?.project_id ?? '') === String(projectId);
 }
 
-/** 从角色的状态列表里抬出「白膜三视图 + 当前参考图」（白膜优先，没有则回退角色本体字段） */
+/** 从角色的状态列表里抬出「初始状态三视图 + 当前参考图」（初始状态优先，没有则回退角色本体字段） */
 function pickCharacterViews(ch: any, mine: any[]): { views: { front: string; side: string; back: string }; refUrl: string; baseStatus: string; baseError: string } {
   const base = mine.find((s) => s?.is_base_model) || ch;
   const active = mine.find((s) => s?.is_active) || null;
@@ -289,7 +289,7 @@ function pickCharacterViews(ch: any, mine: any[]): { views: { front: string; sid
   return { views, refUrl, baseStatus: str(base?.generation_status), baseError: str(base?.generation_error) };
 }
 
-/** 角色资产：白膜三视图（优先白膜状态，其次角色自身字段）+ 当前状态正面图作为参考图 */
+/** 角色资产：初始状态三视图（优先初始状态，其次角色自身字段）+ 当前初始状态变种正面图作为参考图 */
 async function loadCharacterAssets(path: string, projectId: number | null): Promise<CharacterAsset[]> {
   const [chDoc, stDoc] = await Promise.all([
     restStore.loadDoc(path, 'characters'),
@@ -477,7 +477,7 @@ export function readinessFixHints(result: ReadinessResult): string[] {
         break;
       case 'character_views_missing':
       case 'character_image_missing':
-        hints.add('用 generate_base_model 为角色生成白膜三视图（失败或缺张会按视图重做，要换一版传 force=true）');
+        hints.add('用 generate_base_model 为角色生成初始状态三视图（失败或缺张会按视图重做，要换一版传 force=true）');
         break;
       case 'no_location':
         hints.add('用 update_scene_characters_location 给该分镜指定地点');

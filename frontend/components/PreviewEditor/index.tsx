@@ -2,14 +2,14 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { EditorSessionHandle } from '../ContentEditorPanel';
 import TabBar, { TabItem } from '../TabBar';
 import TabContent from '../TabContent';
-import { Clapperboard, Users, MapPin, Film } from 'lucide-react';
+import { Clapperboard, Users, MapPin } from 'lucide-react';
 import ScenePreviewPanel, { type ScenePreviewPanelProps } from '../../views/StoryBoard/ScenePreviewPanel';
 import { AnimaticPreview } from '../../views/StoryBoard/AnimaticPreview';
 import AssetEditor from '../AssetEditor';
 import Settings from '../../views/Settings';
 import ScriptWorkshop from '../ScriptWorkshop';
-import VideoComposition from '../../views/VideoComposition';
 import { StoryboardScene } from '../../views/StoryBoard/useSceneManager';
+import { registerProjectSaveTask } from '../../services/projectSave';
 
 interface PreviewEditorProps {
   scenes: StoryboardScene[];
@@ -86,7 +86,7 @@ const getSettingsTabStorageKey = (projectId: number | null | undefined) => getSt
 const getScriptGenerateStorageKey = (projectId: number | null | undefined) => getStorageKey('preview_editor_script_generate', projectId);
 
 /** 单例工具标签：存在态由各自布尔值维护，激活态由 activeToolTabId 维护 */
-type ToolTabId = 'settings' | 'teams' | 'script-generate' | 'composition';
+type ToolTabId = 'settings' | 'teams' | 'script-generate';
 
 const PreviewEditor: React.FC<PreviewEditorProps> = ({
   scenes,
@@ -130,6 +130,8 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
     try { if (await flushEditor()) action(); }
     finally { switching.current = false; setSwitchingTarget(false); }
   }, [flushEditor]);
+  // 顶部菜单 / Ctrl+S / 切工程 / 关闭窗口统一保存时，先排空当前激活编辑器的草稿
+  useEffect(() => registerProjectSaveTask('active-editor', '当前编辑器', flushEditor), [flushEditor]);
 
   // 资产编辑标签页（独立于分镜标签页，不绑定 scriptId）
   const [assetTabs, setAssetTabs] = useState<TabItem[]>([]);
@@ -148,8 +150,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
 
   // 剧本生成标签页（单例，可关闭）
   const [scriptGenerateTabOpen, setScriptGenerateTabOpen] = useState(false);
-  // 视频合成标签页（单例，可关闭）：成片时间线/导出/台词配音入口
-  const [compositionTabOpen, setCompositionTabOpen] = useState(false);
   const [scriptGenerateTabEpisode, setScriptGenerateTabEpisode] = useState<number | undefined>(undefined);
   const [scriptWorkshopData, setScriptWorkshopData] = useState<{
     scriptId?: number;
@@ -166,15 +166,13 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
   const isToolTabOpen = useCallback((id: ToolTabId) => (
     id === 'settings' ? settingsTabOpen
       : id === 'teams' ? teamsTabOpen
-        : id === 'composition' ? compositionTabOpen
-          : scriptGenerateTabOpen
-  ), [settingsTabOpen, teamsTabOpen, scriptGenerateTabOpen, compositionTabOpen]);
+        : scriptGenerateTabOpen
+  ), [settingsTabOpen, teamsTabOpen, scriptGenerateTabOpen]);
 
   /** 打开并激活工具标签：只置活目标，其余工具标签保留为「存在但未激活」。 */
   const openToolTab = useCallback((id: ToolTabId) => {
     if (id === 'settings') setSettingsTabOpen(true);
     else if (id === 'teams') setTeamsTabOpen(true);
-    else if (id === 'composition') setCompositionTabOpen(true);
     else setScriptGenerateTabOpen(true);
     setActiveToolTabId(id);
   }, []);
@@ -200,11 +198,8 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
       const scriptTitle = scriptWorkshopData?.scriptTitle?.trim() || episodeTitle;
       result.push({ id: 'script-generate', type: 'script-generate', title: scriptTitle });
     }
-    if (compositionTabOpen) {
-      result.push({ id: 'composition', type: 'composition', title: '视频合成' });
-    }
     return result;
-  }, [sceneTabs, assetTabs, extensionDetailTabs, settingsTabOpen, teamsTabOpen, scriptGenerateTabOpen, scriptGenerateTabEpisode, scriptWorkshopData?.scriptTitle, compositionTabOpen]);
+  }, [sceneTabs, assetTabs, extensionDetailTabs, settingsTabOpen, teamsTabOpen, scriptGenerateTabOpen, scriptGenerateTabEpisode, scriptWorkshopData?.scriptTitle]);
 
   // 从 localStorage 恢复所有标签状态（带版本控制，按 projectId 隔离）
   // 切换工程先关闸：防止持久化 effect 用上一个工程的标签写进新工程。
@@ -385,10 +380,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
       if (localStorage.getItem('pending_open_settings') === '1') {
         localStorage.removeItem('pending_open_settings');
         openToolTab('settings');
-      }
-      if (localStorage.getItem('pending_open_composition') === '1') {
-        localStorage.removeItem('pending_open_composition');
-        openToolTab('composition');
       }
     } catch {
       // ignore
@@ -764,18 +755,6 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
     };
   }, [openToolTab]);
 
-  // 监听打开视频合成标签页事件（顶栏入口 / 命令跳转）
-  useEffect(() => {
-    const handleOpenCompositionTab = () => {
-      try { localStorage.removeItem('pending_open_composition'); } catch { /* ignore */ }
-      openToolTab('composition');
-    };
-    window.addEventListener('openCompositionTab', handleOpenCompositionTab as EventListener);
-    return () => {
-      window.removeEventListener('openCompositionTab', handleOpenCompositionTab as EventListener);
-    };
-  }, [openToolTab]);
-
   // 监听打开团队管理标签页事件
   useEffect(() => {
     const handleOpenTeamsTab = () => {
@@ -853,14 +832,8 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
     return () => window.removeEventListener('streamScriptGeneration', handleScriptGenerationStream as EventListener);
   }, []);
 
-  // 当 episodeNumber 变化时，如果剧本生成标签页已打开，则更新 scriptGenerateTabEpisode
-  // 修复：始终同步到当前集数，避免显示错误的集数信息
-  useEffect(() => {
-    if (scriptGenerateTabOpen && episodeNumber !== undefined && episodeNumber !== null) {
-      console.log('[PreviewEditor] episodeNumber 变化，更新 scriptGenerateTabEpisode 为:', episodeNumber);
-      setScriptGenerateTabEpisode(episodeNumber);
-    }
-  }, [episodeNumber, scriptGenerateTabOpen]);
+  // 剧本编辑标签页编辑的是明确打开的那本剧本，与分镜工作台当前集无关：
+  // 切集不更新 scriptGenerateTabEpisode，避免 ScriptWorkshop 重挂载、重拉正文和编辑器状态重置
 
   // 监听打开扩展详情标签页事件
   useEffect(() => {
@@ -902,8 +875,8 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
   // 点击标签切换
   const handleTabClick = useCallback((tabId: string) => {
     void withEditorFlush(() => {
-    // 单例工具标签（设置 / 团队 / 剧本 / 视频合成）：只切换激活态，其余工具标签留在标签栏变非激活
-    if (tabId === 'settings' || tabId === 'teams' || tabId === 'script-generate' || tabId === 'composition') {
+    // 单例工具标签（设置 / 团队 / 剧本）：只切换激活态，其余工具标签留在标签栏变非激活
+    if (tabId === 'settings' || tabId === 'teams' || tabId === 'script-generate') {
       openToolTab(tabId);
       return;
     }
@@ -947,14 +920,12 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
     void withEditorFlush(() => {
     // 单例工具标签（剧本 / 设置 / 团队）：关闭只影响自身存在态，不移除其它工具标签。
     // 若关闭的是当前激活标签，激活态先回到仍存在的其它工具标签，再回到内容标签的既有记忆。
-    if (tabId === 'script-generate' || tabId === 'settings' || tabId === 'teams' || tabId === 'composition') {
+    if (tabId === 'script-generate' || tabId === 'settings' || tabId === 'teams') {
       if (tabId === 'script-generate') {
         setScriptGenerateTabOpen(false);
         setScriptGenerateTabEpisode(undefined);
       } else if (tabId === 'settings') {
         setSettingsTabOpen(false);
-      } else if (tabId === 'composition') {
-        setCompositionTabOpen(false);
       } else {
         setTeamsTabOpen(false);
       }
@@ -965,7 +936,7 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
         // 没有任何内容标签时才退回仍存在的其它工具标签。
         setActiveToolTabId(null);
         if (!activeExtensionDetailTabId && !activeAssetTabId && !activeTabId) {
-          const nextTool = (['settings', 'teams', 'script-generate', 'composition'] as ToolTabId[])
+          const nextTool = (['settings', 'teams', 'script-generate'] as ToolTabId[])
             .find(id => id !== tabId && isToolTabOpen(id));
           if (nextTool) {
             setActiveToolTabId(nextTool);
@@ -1194,6 +1165,7 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
                 scene={scene}
                 sceneIndex={sceneIndex}
                 {...scenePreviewProps}
+                onRegisterEditor={registerEditor}
               />
             ) : null;
           })()}
@@ -1238,17 +1210,12 @@ const PreviewEditor: React.FC<PreviewEditorProps> = ({
               <Settings />
             </div>
           )}
-          {activeTab?.type === 'composition' && (
-            <div className="w-full h-full overflow-hidden">
-              <VideoComposition projectId={directorSpaceProps.projectId ?? projectId ?? null} />
-            </div>
-          )}
           {activeTab?.type === 'script-generate' && (
             <div className="w-full h-full overflow-hidden">
               <ScriptWorkshop
-                key={`script-workshop-${scriptGenerateTabEpisode || episodeNumber || 'default'}-${scriptWorkshopData?.scriptId || 'new'}`}
+                key={`script-workshop-${scriptWorkshopData?.scriptId ?? scriptGenerateTabEpisode ?? 'default'}`}
                 lockProjectId={directorSpaceProps.projectId || undefined}
-                lockEpisodeNumber={scriptGenerateTabEpisode || episodeNumber || undefined}
+                lockEpisodeNumber={scriptGenerateTabEpisode || undefined}
                 initialScriptId={scriptWorkshopData?.scriptId}
                 initialTitle={scriptWorkshopData?.scriptTitle}
                 initialContent={scriptWorkshopData?.scriptContent}

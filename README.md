@@ -2,13 +2,14 @@
 
 # AI 视频编辑器（AI Video Studio）
 
-**面向短视频创作的本地优先（Local-First）人工智能工作台**
+**本地优先的 AI 漫剧创作工作台 · 从剧本到成片，一站式完成**
 
-*A Local-First AI-Native Workbench for Short-Video Production*
+*A Local-First AI-Native Workbench for Comic-Drama Production*
 
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8D7?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![MCP](https://img.shields.io/badge/MCP-aivs--mcp-8b5cf6)](mcp-server/README.md)
 [![License: Custom (Non-Commercial)](https://img.shields.io/badge/License-Custom%20Non--Commercial-orange.svg)](LICENSE)
 
 </div>
@@ -17,7 +18,17 @@
 
 ## 摘要（Abstract）
 
-AI 视频编辑器是一款基于 **Tauri v2 与 React 19** 构建的桌面端人工智能视频创作系统。系统采用**本地优先（local-first）**架构范式，将剧本生成、分镜设计、素材管理、视频合成与导出等创作环节整合为单一离线可运行的桌面应用：全部工程数据、媒体资产与异步任务状态均持久化于客户端本地，无需依赖任何服务端基础设施，亦不包含账号体系与计费逻辑。系统通过统一的能力槽位（capability slot）模型对接多模态与专用人工智能服务，并由 Rust 层托管的后台任务队列实现生成作业的持久化调度，使长耗时推理任务的执行独立于界面（WebView）生命周期。本设计在保障数据主权与离线可用性的同时，维持了对模型服务接口的可扩展适配能力。当前系统兼容**火山引擎（Volcengine Ark）**与 **DeepSeek** 两家模型服务。
+AI 视频编辑器是一款基于 **Tauri v2 与 React 19** 构建的桌面端 AI 漫剧创作系统，把「**剧本 → 分镜 → 角色/场景资产 → 首尾帧与视频 → 剪辑拼接与成片导出**」的完整链路收进同一款**离线可运行**的应用。
+
+系统采用**本地优先（local-first）**架构范式：工程数据、媒体资产、版本历史、站内信与异步任务状态全部驻留客户端本地，不依赖任何服务端基础设施，也不包含账号体系与计费逻辑。模型接入通过统一的能力槽位（capability slot）模型完成，生成作业交由 Rust 层托管的后台任务队列持久化调度，使长耗时推理独立于界面（WebView）生命周期；同时内置 **MCP 服务（`aivs-mcp`）** 与开发者 API，供外部智能体直接读写工程、驱动生成与导出。当前系统兼容**火山引擎（Volcengine Ark）**与 **DeepSeek** 两家模型服务。
+
+### 核心亮点
+
+- **剧本到成片闭环**：AI 剧本生成（支持按行局部改写）、一键自动拆分分镜、首/尾帧与分镜视频生成、原生 ffmpeg 剪辑拼接与 MP4 导出。
+- **角色一致性**：出视频前自动用多模态模型校验首帧与角色定妆参考图，不一致时重出首帧并复检，仍不符合则阻断并说明原因。
+- **历史版本与工程快照**：分镜的首尾帧与视频按版本留存（列表 / 恢复 / 删除，旧工程自动补录）；工程级快照保留最近 10 份。
+- **可追溯的后台任务与站内信**：Rust 持久化任务队列跨工程持续对账，全部工程共用一个本地收件箱；任务完成通知标明所属工程，并内嵌视频 / 图片产物预览。
+- **开放自动化**：内置 MCP 服务与开发者 API，Claude Desktop、Cursor 或自研 Agent 均可读写本地工程并调用生成与剪辑导出能力。
 
 ## 1. 引言（Introduction）
 
@@ -36,8 +47,8 @@ AI 视频编辑器是一款基于 **Tauri v2 与 React 19** 构建的桌面端�
 ```mermaid
 graph TD
     subgraph UI["表现层 · React 19 / Vite 6"]
-        V[Views: 剧本 / 分镜 / 素材 / 合成 / 多工作台]
-        C[Components: AI 助手面板 / 节点画布 / 任务队列]
+        V[Views: 欢迎 / 工程 / 漫剧工作台 剧本·分镜·素材 / 设置]
+        C[Components: AI 助手 / 站内信 / 历史版本 / 任务队列]
     end
     subgraph ORCH["编排层"]
         LS[本地服务层 local* · 拦截 /api]
@@ -48,8 +59,9 @@ graph TD
         IDB[(IndexedDB · Dexie)]
         FS[(本地文件系统 · storage.rs)]
     end
-    subgraph EXT["外部服务（可选出网）"]
+    subgraph EXT["外部能力（可选出网 / 本机协作）"]
         AI[模型服务 API<br/>火山引擎 / DeepSeek]
+        MCP[外部智能体<br/>MCP 服务 · 开发者 API]
     end
 
     V --> LS
@@ -59,10 +71,12 @@ graph TD
     LS --> FS
     RQ --> FS
     RQ -. 事件推送 .-> C
+    MCP --> LS
+    MCP --> FS
 ```
 
 ### 2.1 表现层（Presentation Layer）
-基于 React 19 与 HeroUI 组件体系，通过 React Router 7 组织多工作台视图；时间轴编辑、3D 预览与草图绘制分别由 FFmpeg.wasm、Three.js 与 Excalidraw 承载。
+基于 React 19 与 HeroUI 组件体系，围绕漫剧工作台组织欢迎页、工程列表、剧本 / 分镜 / 素材与设置等视图；3D 预览与草图绘制分别由 Three.js 与 Excalidraw 承载。
 
 ### 2.2 编排层（Orchestration Layer）
 - **本地服务层（`services/local*.ts`）**：在客户端拦截原 `/api` 请求并路由至本地实现（`localApiRouter`、`localWorkflowRouter`），使上层业务代码与网络后端解耦，是本地优先范式的关键适配点。
@@ -70,19 +84,23 @@ graph TD
 - **Rust 托管队列（`queue.rs`）**：由 tokio 后台 worker 执行通用 HTTP 调度与并发闸控，独立于 WebView 生命周期，实现任务的持久化与断点续跑。
 
 ### 2.3 持久层（Persistence Layer）
-采用 **Dexie（IndexedDB）** 承载结构化工程数据，**本地文件系统（`storage.rs`）** 管理 `database / projects / media / cache / exports` 目录，二者共同构成客户端侧数据底座。
+采用 **Dexie（IndexedDB）** 承载结构化工程数据，**本地文件系统（`storage.rs`）** 管理 `database / projects / media / cache / exports` 目录，二者共同构成客户端侧数据底座；工程快照（`snapshots.rs`）与分镜首尾帧 / 视频版本历史共同提供可回退的创作记录。
 
 ## 3. 功能体系（Functional Scope）
 
 | 功能域 | 关键能力 |
 |:-------|:---------|
-| 剧本工作室 | AI 剧本生成、多集管理与自动编号、大纲面板、参考素材复用 |
+| 漫剧工作台 | 剧本 / 分镜 / 素材一体化创作流，独立工程窗口、`.jzp` 工程包导入导出与工程快照恢复 |
+| 剧本工作室 | AI 剧本生成、多集管理与自动编号、大纲面板、参考素材复用、按行局部改写 |
 | 分镜系统 | 一键自动拆分分镜、首/尾帧图像生成、AI 视频片段生成、简化分镜与导演空间 |
-| 多工作台 | 短剧 / 漫画 / 小说 / 短视频四类工作台，节点式可视化工作流（Node Mode） |
-| 资产管理 | 角色 / 场景 / 道具 / 服装分类管理、状态图与三视图参考、AI 图像生成 |
-| 视频合成 | 多轨道时间轴、字幕与样式、BGM 音轨、基于 FFmpeg.wasm 的本地导出 |
+| 资产管理 | 角色 / 场景 / 道具 / 服装分类管理、初始状态变种图与三视图参考、AI 图像生成 |
+| 角色一致性 | 出视频前自动用多模态模型比对首帧与角色定妆参考图，不相似自动重出首帧（限次）并复检；仍不一致则阻断并说明原因 |
+| 历史版本 | 每个分镜的首尾帧与视频按版本留存（列表/恢复/删除、旧工程自动补录），支持清空帧/视频与面板实时刷新 |
+| 剪辑拼接 | 时间线拼接与片段裁剪（按分镜/素材/URL）、应用内分段预览、原生 ffmpeg 导出成片；供智能体经开发者 API / MCP 工具驱动 |
 | AI 助手 | 上下文感知的"规划→执行→观察"智能体循环，编码智能体风格的任务步骤流反馈 |
-| 平台特性 | 本地任务队列、模型自由配置、扩展插件系统、国际化（zh-CN / en-US）、命令面板与新手引导 |
+| 站内信与通知 | 全部工程共用同一本地收件箱；任务终态标明所属工程，完成通知直接内嵌视频 / 图片预览；跨工程后台任务持续对账 |
+| 平台特性 | 本地任务队列、模型自由配置、扩展插件系统、国际化（zh-CN / en-US）、命令面板、快捷键与新手引导 |
+| 开放生态 | 内置 `aivs-mcp` 服务与开发者 API，外部智能体可读写工程、触发付费生成、预览并导出剪辑时间线 |
 
 ## 4. 模型能力抽象（Capability Model）
 
@@ -113,7 +131,6 @@ graph TD
 | Framer Motion | 12 | 动效引擎 |
 | React Router | 7 | 路由 |
 | Dexie | 4 | IndexedDB 数据访问 |
-| FFmpeg.wasm | 0.12 | 客户端视频处理 |
 | Three.js | 0.184 | 三维渲染 |
 | Excalidraw | 0.18 | 白板 / 草图 |
 
@@ -123,6 +140,10 @@ graph TD
 | `commands.rs` | 工程 CRUD、媒体导入、AI 代理请求、模型请求签名注入、文件下载落地 |
 | `queue.rs` | Rust 托管异步任务队列（持久化、轮询、退避重试、事件推送） |
 | `storage.rs` | 本地数据目录结构管理 |
+| `snapshots.rs` | 工程级快照创建、保留与恢复 |
+| `media_export.rs` / `video_zip.rs` | 原生 ffmpeg 剪辑拼接导出与分镜视频批量打包 |
+| `dev_api.rs` | 本机开发者 API 桥（供 MCP 与自动化脚本调用 `/api` 能力） |
+| `windows.rs` / `package.rs` | 多工程独立窗口、`.jzp` 工程包与文件关联 |
 
 ## 6. 构建与部署（Build & Deployment）
 
@@ -167,15 +188,15 @@ AI-Video-Studio/
 ├── package.json                 # 仓库级编排入口（委托 frontend/）
 ├── frontend/                    # Tauri + React 应用（实际工程）
 │   ├── App.tsx / index.tsx      # 应用入口
-│   ├── components/              # 公共组件（AI 助手面板 / 节点画布 / 任务队列 ...）
-│   ├── views/                   # 页面模块（剧本 / 分镜 / 素材 / 合成 / 多工作台 ...）
-│   ├── features/NodeMode/       # 节点式可视化工作流
-│   ├── services/                # 数据层：local* 本地拦截 /api，Dexie + Tauri FS 落地
-│   ├── hooks/ contexts/ utils/ types/ locales/ notifications/
+│   ├── components/              # 公共组件（AI 助手 / 站内信 / 版本历史 / 剪辑预览 / 任务队列 ...）
+│   ├── views/                   # 页面（欢迎 / 工程 / 漫剧工作台 StoryBoard / 资产管理 / 剧本 / 设置）
+│   ├── services/                # 数据层：local* 本地拦截 /api，Dexie + 本地文件落地
+│   ├── hooks/ contexts/ utils/ types/ locales/
 │   └── src-tauri/               # Tauri 桌面壳（Rust）
-│       ├── src/{commands,queue,storage,lib,main}.rs
+│       ├── src/{commands,queue,storage,dev_api,media_export,video_zip,snapshots,windows,lib,main}.rs
 │       ├── capabilities/        # 权限声明
 │       └── tauri.conf.json      # 打包 / 窗口 / 文件关联配置
+├── mcp-server/                  # aivs-mcp：面向外部智能体的 MCP 服务
 ├── extensions/japanese-language-pack/   # 内置示例插件
 ├── scripts/                     # 扩展打包与资源工具
 ├── docs/                        # 项目文档

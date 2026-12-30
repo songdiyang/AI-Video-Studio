@@ -30,6 +30,8 @@ const HTTP_RETRIES: u32 = 2; // 额外重试次数（仅网络/5xx/429）
 const BACKOFF_BASE_MS: u64 = 1000;
 const SAVE_THROTTLE_MS: u64 = 800;
 const EVENT_NAME: &str = "workflow-update";
+// 已消费终态记录的保留上限：重启后对话任务卡片/AI 仍可按 jobId 回查进度与结果
+const HISTORY_CAP: usize = 200;
 
 // ==================== 入站类型（前端 → Rust，camelCase） ====================
 
@@ -414,8 +416,24 @@ impl Queue {
         }
       }
     }
+    // 未消费记录全量保留；已消费的终态记录保留最近 HISTORY_CAP 条（按创建时间倒序），
+    // 避免重启后按 jobId 回查一律 404，让对话任务卡片误判「任务记录已失效」
     let snapshot: Vec<JobRecord> = match self.jobs.lock() {
-      Ok(m) => m.values().filter(|r| !r.view.consumed).cloned().collect(),
+      Ok(m) => {
+        let mut active: Vec<JobRecord> = Vec::new();
+        let mut consumed: Vec<JobRecord> = Vec::new();
+        for r in m.values() {
+          if r.view.consumed {
+            consumed.push(r.clone());
+          } else {
+            active.push(r.clone());
+          }
+        }
+        consumed.sort_by(|a, b| b.view.created_at.cmp(&a.view.created_at));
+        consumed.truncate(HISTORY_CAP);
+        active.extend(consumed);
+        active
+      }
       Err(_) => return,
     };
     let json = match serde_json::to_string_pretty(&snapshot) {

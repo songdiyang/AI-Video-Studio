@@ -216,20 +216,20 @@ test('首帧/尾帧/视频独立保存；提示词全宽、负向折叠、外部
   assert.deepEqual(saves, [['first', '首'], ['negative', '负'], ['last', '尾'], ['video', '视频草稿']]);
   await click(h, '图片首帧'); assert.equal(h.find(n => n.props['aria-label'] === '首帧提示词').props.ref.current.innerHTML, '首'); h.dispose();
 });
-test('台词/旁白复用回调且内部切换 flush；固定栏保存覆盖全部草稿', async () => {
-  const h = harness(), saves = [];
-  h.mount(directorFile, directorProps({ onUpdateDialogues: async value => { saves.push(['dialogues', plain(value)]); return true; }, onUpdateVoiceover: async value => { saves.push(['voice', value]); return true; } }));
+test('台词/旁白复用回调且内部切换 flush；统一保存覆盖全部草稿', async () => {
+  const h = harness(), saves = []; let handle;
+  h.mount(directorFile, directorProps({ onRegisterEditor: value => { handle = value; }, onUpdateDialogues: async value => { saves.push(['dialogues', plain(value)]); return true; }, onUpdateVoiceover: async value => { saves.push(['voice', value]); return true; } }));
   await switchTab(h, 'dialogue'); h.input('第1行台词', '新台词'); h.input('第2行台词', '新旁白');
-  await h.find(n => n.type === 'shell').props.onSave();
+  assert.equal(await handle.flush(), true);
   assert.deepEqual(saves, [['dialogues', [{ character: '小明', line: '新台词' }]], ['voice', '新旁白']]); h.dispose();
 });
-for (const fail of [false, 'throw']) test(`失败 ${fail} 阻止切标签、手动成功 toast 和生成`, async () => {
-  const h = harness(), media = [];
+for (const fail of [false, 'throw']) test(`失败 ${fail} 阻止切标签、统一保存返回失败和生成`, async () => {
+  const h = harness(), media = []; let handle;
   const failing = async () => { if (fail === 'throw') throw Error('offline'); return false; };
-  h.mount(directorFile, directorProps({ onUpdateFirstFramePrompt: failing, onGenerateImage: async (...args) => { media.push(args); return { success: true }; } }));
+  h.mount(directorFile, directorProps({ onRegisterEditor: value => { handle = value; }, onUpdateFirstFramePrompt: failing, onGenerateImage: async (...args) => { media.push(args); return { success: true }; } }));
   await switchTab(h, 'prompts'); h.input('首帧提示词', '失败草稿'); await switchTab(h, 'content');
   assert.equal(h.find(n => n.type === 'shell').props.activeTab, 'prompts');
-  await h.find(n => n.type === 'shell').props.onSave(); await click(h, '生成首帧'); await click(h, '生成提示词');
+  assert.equal(await handle.flush(), false); await click(h, '生成首帧'); await click(h, '生成提示词');
   assert.equal(media.length, 0); assert.equal(h.workflows.length, 0); assert.equal(h.toasts.some(t => t[1] === 'success'), false); h.dispose();
 });
 test('自动保存与外部 flush 共用最新回调和在途队列，不重复提交同一修订', async () => {

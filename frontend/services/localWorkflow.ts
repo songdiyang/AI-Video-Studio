@@ -36,6 +36,7 @@ import {
 } from './sceneReadiness';
 import { loadEffectiveArtStylePrompt, applyArtStyleConstraint } from './projectSettings';
 import { isTauri } from './localApi';
+import { ensureCharacterConsistentBeforeVideo } from './characterConsistency';
 import { persistGeneratedMedia } from './localMedia';
 import type { TaskPlan, JobMeta, JobView, TaskStep } from './queueTypes';
 import { toErrorMessage } from '../utils/errorMessage';
@@ -226,7 +227,7 @@ const GATED_FRAME_TYPES = new Set([
 /**
  * 出图/出视频前的硬门禁：分镜引用的角色、影棚、道具必须都已出图，提示词必须存在。
  * 之前预检只在前端两个组件里做，且依赖一个本地从未实现的校验端点 ——
- * 未命中的请求被兜底成 200 空对象，预检恒等于通过，于是出现了「角色还没白膜就生成首帧」。
+ * 未命中的请求被兜底成 200 空对象，预检恒等于通过，于是出现了「角色还没初始状态就生成首帧」。
  * 这里放在执行层，UI 按钮、批量生成、智能体动作都绕不过。
  */
 async function gateStoryboardGeneration(
@@ -666,18 +667,91 @@ async function buildQueuePlanAndMeta(workflowType: string, projectId: number, pa
 
 // ==================== 对外 API（供路由调用） ====================
 
-export async function start(workflowType: string, projectId: number, params: any): Promise<{ jobId: string; tasks: LocalWorkflowTask[] }> {
+export interface CharacterCheckSummary {
+  checked: boolean;
+  similar: boolean | null;
+  score: number | null;
+  summary: string;
+  issues: string[];
+  reason?: string;
+  model?: string | null;
+  skipped?: boolean;
+  blocked?: boolean;
+  regenerated?: boolean;
+  frameRegeneratedCount?: number;
+  attempts?: Array<{
+    attempt: number;
+    frameUrl: string | null;
+    similar: boolean | null;
+    score: number | null;
+    summary: string;
+    issues: string[];
+  }>;
+  error?: string;
+  frameUrl?: string | null;
+}
+
+export async function start(
+  workflowType: string,
+  projectId: number,
+  params: any,
+): Promise<{ jobId: string; tasks: LocalWorkflowTask[]; characterCheck?: CharacterCheckSummary }> {
+  const wt = String(workflowType || '').toLowerCase();
+  let effectiveParams = params && typeof params === 'object' ? { ...params } : (params ?? {});
+  let characterCheck: CharacterCheckSummary | null = null;
+
+  // 智能体/界面用图片生成视频前：校验首帧人物与角色定妆参考图是否相似；
+  // 不相似自动重出首帧并复检（默认最多 2 次，params.characterCheck=false 可关闭）。
+  const sbId = Number(effectiveParams?.storyboardId);
+  if (VIDEO_TYPES.has(wt) && Number.isFinite(sbId) && sbId > 0 && effectiveParams?.characterCheck !== false) {
+    const run = await ensureCharacterConsistentBeforeVideo(Number(projectId), sbId, {
+      maxRegenerations: effectiveParams?.characterCheckMaxRetries,
+      imageModel: effectiveParams?.imageModel,
+      modelName: effectiveParams?.characterCheckModel,
+      aspectRatio: effectiveParams?.aspectRatio,
+      resolution: effectiveParams?.resolution,
+      onProgress: (msg) => console.info('[characterConsistency]', msg),
+    });
+    characterCheck = {
+      checked: run.checked,
+      similar: run.similar,
+      score: run.score,
+      summary: run.summary,
+      issues: run.issues || [],
+      reason: run.reason,
+      model: run.model || null,
+      skipped: !!run.skipped,
+      blocked: !!run.blocked,
+      regenerated: !!run.regenerated,
+      frameRegeneratedCount: run.frameRegeneratedCount || 0,
+      attempts: run.attempts || [],
+      ...(run.error ? { error: run.error } : {}),
+      frameUrl: run.frameUrl || null,
+    };
+    if (run.blocked) {
+      const why = run.issues?.length
+        ? run.issues.join('；')
+        : (run.error || run.summary || '画面人物与角色定妆参考图不一致');
+      const tried = run.frameRegeneratedCount || 0;
+      throw new Error(
+        `角色一致性校验未通过：${why}（已自动重出首帧 ${tried} 次仍不相似，未启动视频生成；` +
+        '请先修正首帧提示词或参考图后重试，也可在 params 传 characterCheck=false 跳过校验）',
+      );
+    }
+    effectiveParams = { ...effectiveParams, characterCheck };
+  }
+
   if (isTauri()) {
-    const { plan, meta } = await buildQueuePlanAndMeta(workflowType, projectId, params);
+    const { plan, meta } = await buildQueuePlanAndMeta(workflowType, projectId, effectiveParams);
     const view = (await tauriInvoke('queue_submit', { meta, plan })) as JobView;
     const job = await viewToJob(view);
-    return { jobId: job.id, tasks: job.tasks };
+    return { jobId: job.id, tasks: job.tasks, ...(characterCheck ? { characterCheck } : {}) };
   }
   // 非 Tauri 环境：本地进程内执行路径
-  const job = createJob(workflowType, projectId, params);
+  const job = createJob(workflowType, projectId, effectiveParams);
   jobs.set(job.id, job);
   dispatch(job);
-  return { jobId: job.id, tasks: job.tasks };
+  return { jobId: job.id, tasks: job.tasks, ...(characterCheck ? { characterCheck } : {}) };
 }
 
 export async function getJob(jobId: string): Promise<LocalWorkflowJob | null> {

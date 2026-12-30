@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Film, User, Settings, Moon, MoonStar, Sun, Contrast, PanelLeft, PanelRight, FolderOpen } from 'lucide-react';
+import { Film, User, Settings, Moon, MoonStar, Sun, Contrast, PanelLeft, PanelRight, FolderOpen, Save, Loader2, Check, AlertCircle, Scissors } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useKeyboardShortcuts, ShortcutConfig, GLOBAL_SHORTCUTS_CONFIG } from '../hooks/useKeyboardShortcuts';
 import KeyboardShortcutsHelp from './KeyboardShortcutsHelp';
@@ -19,7 +19,9 @@ import AIAssistantSidePanel from './ActivityBar/AIAssistantSidePanel';
 import AppMenuBar, { AppMenu } from './ActivityBar/AppMenuBar';
 import InternalMailbox from './InternalMailbox';
 import { isDesktop, matchesViewportQuery } from '../utils/runtimeMode';
-import { listProjects, openProject, openProjectWindow, type ProjectMetadata } from '../services/localApi';
+import { listProjects, openProject, openProjectWindow, type ProjectMetadata, isTauri } from '../services/localApi';
+import { flushBrowserPendingSync } from '../services/localStore';
+import type { ProjectSaveReason } from '../services/projectSave';
 import { mapLocalProject } from '../services/projects';
 import { toErrorMessage } from '../utils/errorMessage';
 
@@ -53,11 +55,159 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const navigate = useNavigate();
   const { t, setLanguage } = useLanguage();
   const { theme, setTheme } = useTheme();
-  const { currentProject, switchProject, leftSidebarTab, setLeftSidebarTab, hasUnsavedChanges } = useWorkbench();
+  const {
+    currentProject,
+    switchProject,
+    leftSidebarTab,
+    setLeftSidebarTab,
+    hasUnsavedChanges,
+    saveProject,
+    projectSaveStatus,
+    lastSavedAt,
+    saveError,
+  } = useWorkbench();
   const { isOpen: isAIAssistantOpen, toggle: toggleAIAssistant } = useAIAssistantUI();
   const { showToast } = useToast();
   // 桌面端本地优先：不依赖后端，跳过健康检测（网络仅反映联网状态）
   const offlineMode = isDesktop();
+
+  // ===== 工程保存（顶部保存按钮 / 文件菜单 / Ctrl+S / 关闭窗口自动保存共用） =====
+  const handleSaveProject = useCallback(async (options: { silent?: boolean; reason?: ProjectSaveReason } = {}): Promise<boolean> => {
+    if (!currentProject) {
+      if (!options.silent) showToast('请先打开工程', 'info');
+      return false;
+    }
+    const result = await saveProject({ reason: options.reason || 'manual' });
+    if (result.ok) {
+      if (!options.silent) showToast('工程已保存', 'success');
+    } else if (!options.silent) {
+      showToast(`保存失败：${result.errors[0] || '请重试'}`, 'error');
+    }
+    return result.ok;
+  }, [currentProject, saveProject, showToast]);
+  const saveProjectRef = useRef(saveProject);
+  saveProjectRef.current = saveProject;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const handleSaveProjectRef = useRef(handleSaveProject);
+  handleSaveProjectRef.current = handleSaveProject;
+
+  // 离开工作台去工程列表前先自动保存当前工程，避免未落盘草稿随编辑器卸载丢失
+  const leaveToProjects = useCallback(async () => {
+    if (currentProject) {
+      const ok = await handleSaveProject({ silent: true, reason: 'switch' });
+      if (!ok) {
+        showToast('自动保存当前工程失败，已取消离开，请重试保存', 'error');
+        return;
+      }
+    }
+    navigate('/welcome');
+  }, [currentProject, handleSaveProject, navigate, showToast]);
+
+  // 关闭窗口按钮 / 文件菜单「关闭窗口」：先保存再关闭
+  const handleCloseWindow = useCallback(async () => {
+    if (currentProject) {
+      const ok = await handleSaveProject({ silent: true, reason: 'close' });
+      if (!ok) {
+        showToast('自动保存失败，已取消关闭，请重试保存', 'error');
+        return;
+      }
+    }
+    if (isTauri()) {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        await getCurrentWindow().close();
+        return;
+      } catch (err) {
+        console.warn('[Layout] Tauri 关闭窗口失败，回退 window.close:', err);
+      }
+    }
+    window.close();
+  }, [currentProject, handleSaveProject, showToast]);
+
+  // 全局 Ctrl/Cmd+S：即使在输入框/提示词编辑区内也优先保存工程
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        void handleSaveProjectRef.current({ reason: 'shortcut' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
+  // 桌面端：拦截系统关闭（标题栏 X / Alt+F4），等待自动保存完成后再真正关闭
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    let closing = false;
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const win = getCurrentWindow();
+        const off = await win.onCloseRequested(async (event) => {
+          event.preventDefault();
+          if (closing) return;
+          closing = true;
+          try {
+            const result = await saveProjectRef.current({ reason: 'close', silent: true });
+            if (!result.ok) {
+              showToastRef.current(`自动保存失败，已取消关闭：${result.errors[0] || '请重试'}`, 'error');
+              return;
+            }
+            off();
+            unlisten = null;
+            await win.close();
+          } catch (err) {
+            showToastRef.current(`关闭前自动保存失败：${toErrorMessage(err) || '请重试'}`, 'error');
+          } finally {
+            closing = false;
+          }
+        });
+        unlisten = off;
+        if (disposed) {
+          off();
+          unlisten = null;
+        }
+      } catch (err) {
+        console.warn('[Layout] 注册窗口关闭自动保存失败:', err);
+      }
+    })();
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    };
+  }, []);
+
+  // 浏览器形态：页面隐藏/卸载前同步落盘 localStorage 队列，并尽力排空当前草稿
+  useEffect(() => {
+    if (isTauri()) return;
+    const flushOnHide = () => {
+      flushBrowserPendingSync();
+      void saveProjectRef.current({ reason: 'unload', silent: true });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushBrowserPendingSync();
+        void saveProjectRef.current({ reason: 'visibility', silent: true });
+      }
+    };
+    window.addEventListener('pagehide', flushOnHide);
+    window.addEventListener('beforeunload', flushOnHide);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushOnHide);
+      window.removeEventListener('beforeunload', flushOnHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   // 活动栏点击：切换左侧栏活动（再次点击同一活动则收起）
   const switchWorkbenchLeftTab = useCallback((tabId: string) => {
@@ -88,7 +238,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     try {
       const opened = await openProject(meta.path);
       const project = mapLocalProject(opened);
-      switchProject(project);
+      if (!(await switchProject(project))) return;
       localStorage.setItem('nanostory_last_project_id', String(project.id));
       navigate('/');
     } catch (err) {
@@ -104,17 +254,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       localStorage.setItem('pending_open_settings', '1');
       navigate('/');
       window.dispatchEvent(new CustomEvent('openSettingsTab'));
-    } else {
-      navigate('/app-tabs');
-    }
-  }, [currentProject, navigate]);
-
-  /** 视频合成：有工程时在工作台以标签页打开（成片时间线/导出/台词配音入口） */
-  const openComposition = useCallback(() => {
-    if (currentProject) {
-      localStorage.setItem('pending_open_composition', '1');
-      navigate('/');
-      window.dispatchEvent(new CustomEvent('openCompositionTab'));
     } else {
       navigate('/app-tabs');
     }
@@ -165,7 +304,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     { id: 'nav-workspace', title: t.nav.workspace, category: 'navigation', icon: <Film className="w-4 h-4" />, shortcut: 'Ctrl+1', action: () => navigate('/'), keywords: ['studio', '工作台', '创作'] },
     // 资产管理已集成到工作台标签页，不再作为独立入口
     // { id: 'nav-assets', title: t.nav.assets, category: 'navigation', icon: <Package className="w-4 h-4" />, shortcut: 'Ctrl+2', action: () => navigate('/assets'), keywords: ['asset', '素材', '角色'] },
-    { id: 'nav-projects', title: t.nav.projects, category: 'navigation', icon: <FolderOpen className="w-4 h-4" />, shortcut: 'Ctrl+2', action: () => navigate('/welcome'), keywords: ['project', '工程'] },
+    { id: 'nav-projects', title: t.nav.projects, category: 'navigation', icon: <FolderOpen className="w-4 h-4" />, shortcut: 'Ctrl+2', action: () => { void leaveToProjects(); }, keywords: ['project', '工程'] },
     // { id: 'nav-sketch', title: t.nav.sketch, category: 'navigation', icon: <Pencil className="w-4 h-4" />, shortcut: 'Ctrl+4', action: () => navigate('/sketch'), keywords: ['draw', '绘制', '草图'] },
     { id: 'nav-settings', title: t.nav.settings, category: 'navigation', icon: <Settings className="w-4 h-4" />, shortcut: 'Ctrl+5', action: openSettings, keywords: ['setting', '设置', '偏好'] },
     // 操作类
@@ -177,7 +316,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     { id: 'settings-night-light', title: t.commandPalette.commands.themeSystem, category: 'settings', icon: <MoonStar className="w-4 h-4" />, action: () => setTheme('night-light'), keywords: ['theme', '主题', '夜间', 'night light', 'nightlight'] },
     { id: 'settings-lang-zh', title: t.commandPalette.commands.langZh, category: 'settings', action: () => setLanguage('zh-CN'), keywords: ['language', '语言', '中文'] },
     { id: 'settings-lang-en', title: t.commandPalette.commands.langEn, category: 'settings', action: () => setLanguage('en-US'), keywords: ['language', '语言', 'english'] },
-  ], [t, navigate, setTheme, setLanguage, switchWorkbenchLeftTab, openSettings]);
+  ], [t, navigate, setTheme, setLanguage, switchWorkbenchLeftTab, openSettings, leaveToProjects]);
 
   // 全局快捷键
   const globalShortcuts = useMemo<ShortcutConfig[]>(() => [
@@ -192,7 +331,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     // },
     {
       ...GLOBAL_SHORTCUTS_CONFIG.NAVIGATE_PROJECTS,
-      action: () => navigate('/welcome'),
+      action: () => { void leaveToProjects(); },
     },
     // {
     //   ...GLOBAL_SHORTCUTS_CONFIG.NAVIGATE_SKETCH,
@@ -210,7 +349,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       ...GLOBAL_SHORTCUTS_CONFIG.COMMAND_PALETTE,
       action: () => setIsCommandPaletteOpen(true),
     },
-  ], [navigate, switchWorkbenchLeftTab, openSettings]);
+  ], [navigate, switchWorkbenchLeftTab, openSettings, leaveToProjects]);
 
   // 注册全局快捷键
   useKeyboardShortcuts(globalShortcuts);
@@ -250,9 +389,9 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         label: t.menu.file,
         items: [
           { label: t.menu.newWindow, action: () => { void handleNewWindow(); } },
-          { label: t.menu.newProject, shortcut: 'Ctrl+N', action: () => { navigate('/welcome'); } },
-          { label: t.menu.openProject, shortcut: 'Ctrl+O', action: () => { navigate('/welcome'); } },
-          { label: t.menu.openRecent, action: () => navigate('/welcome'), submenu: recentLoading
+          { label: t.menu.newProject, shortcut: 'Ctrl+N', action: () => { void leaveToProjects(); } },
+          { label: t.menu.openProject, shortcut: 'Ctrl+O', action: () => { void leaveToProjects(); } },
+          { label: t.menu.openRecent, action: () => { void leaveToProjects(); }, submenu: recentLoading
             ? [{ label: t.menu.recentLoading, disabled: true }]
             : recentProjects.length
               ? recentProjects.map((p) => ({
@@ -260,12 +399,12 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                   action: () => { void handleOpenRecent(p); },
                 }))
               : [{ label: t.menu.recentNone, disabled: true }] },
-          { label: t.menu.recentManage, action: () => navigate('/welcome') },
+          { label: t.menu.recentManage, action: () => { void leaveToProjects(); } },
           { label: '-' },
-          { label: t.menu.save, shortcut: 'Ctrl+S', action: () => execCmd('save') },
+          { label: t.menu.save, shortcut: 'Ctrl+S', action: () => { void handleSaveProject(); } },
           { label: t.menu.saveAll, shortcut: 'Ctrl+K S', disabled: true },
           { label: '-' },
-          { label: t.menu.closeWindow, shortcut: 'Alt+F4', action: () => window.close() },
+          { label: t.menu.closeWindow, shortcut: 'Alt+F4', action: () => { void handleCloseWindow(); } },
         ],
       },
       {
@@ -302,7 +441,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         label: t.menu.go,
         items: [
           { label: t.menu.workspace, shortcut: 'Ctrl+1', action: () => navigate('/') },
-          { label: t.menu.projects, shortcut: 'Ctrl+2', action: () => navigate('/welcome') },
+          { label: t.menu.projects, shortcut: 'Ctrl+2', action: () => { void leaveToProjects(); } },
           { label: '-' },
           { label: t.menu.settings, shortcut: 'Ctrl+,', action: openSettings },
           { label: t.menu.commandPalette, shortcut: 'Ctrl+K', action: () => setIsCommandPaletteOpen(true) },
@@ -325,6 +464,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     theme, setTheme, navigate, switchWorkbenchLeftTab,
     setIsCommandPaletteOpen, setShowShortcutsHelp, showToast, t,
     recentProjects, recentLoading, handleOpenRecent, openSettings, handleNewWindow,
+    handleSaveProject, handleCloseWindow, leaveToProjects,
   ]);
 
   return (
@@ -343,6 +483,42 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
               </span>
               {hasUnsavedChanges && (
                 <span className="text-orange-500 text-xs shrink-0" title="有未保存的更改">●</span>
+              )}
+            </div>
+          )}
+          {currentProject && (
+            <div className="flex items-center gap-1.5 ml-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => { void handleSaveProject(); }}
+                disabled={projectSaveStatus === 'saving'}
+                title={saveError ? `上次保存失败：${saveError}（Ctrl+S 重试）` : '保存工程 (Ctrl+S)'}
+                aria-label="保存工程"
+                className={`inline-flex items-center gap-1 h-6 px-2 rounded border text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                  projectSaveStatus === 'error'
+                    ? 'border-red-500/40 text-red-400 hover:bg-red-500/10'
+                    : 'border-(--border-color) text-(--text-secondary) hover:text-(--text-primary) hover:bg-white/5'
+                }`}
+              >
+                {projectSaveStatus === 'saving'
+                  ? <Loader2 className="w-3 h-3 animate-spin" />
+                  : projectSaveStatus === 'error'
+                    ? <AlertCircle className="w-3 h-3" />
+                    : projectSaveStatus === 'saved' && !hasUnsavedChanges
+                      ? <Check className="w-3 h-3 text-emerald-400" />
+                      : <Save className="w-3 h-3" />}
+                <span>
+                  {projectSaveStatus === 'saving'
+                    ? '保存中…'
+                    : projectSaveStatus === 'error'
+                      ? '重试保存'
+                      : '保存工程'}
+                </span>
+              </button>
+              {lastSavedAt > 0 && projectSaveStatus !== 'saving' && !hasUnsavedChanges && !saveError && (
+                <span className="text-[10px] text-(--text-muted) tabular-nums hidden md:inline" title="最近保存时间">
+                  已保存 {new Date(lastSavedAt).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })}
+                </span>
               )}
             </div>
           )}
@@ -380,15 +556,19 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
               <PanelRight className="w-4 h-4" />
             </button>
           </div>
-          {/* 视频合成入口：成片时间线、独立音轨与导出 */}
-          <button
-            onClick={openComposition}
-            className="p-1 rounded transition-colors text-(--text-muted) hover:text-(--text-primary) hover:bg-white/5"
-            aria-label="视频合成"
-            title="视频合成"
-          >
-            <Film className="w-4 h-4" />
-          </button>
+          {/* 剪辑拼接预览入口：查看/播放智能体拼好的时间线并导出成片 */}
+          {currentProject && (
+            <button
+              onClick={() => window.dispatchEvent(new CustomEvent('aivs:preview-edit', {
+                detail: { projectId: currentProject.id, autoplay: false },
+              }))}
+              className="p-1 rounded transition-colors text-(--text-muted) hover:text-(--text-primary) hover:bg-white/5"
+              aria-label="剪辑拼接预览"
+              title="剪辑拼接预览"
+            >
+              <Scissors className="w-4 h-4" />
+            </button>
+          )}
           {/* 设置入口：在分镜工作台内以标签页打开，与菜单入口保持一致 */}
           <button
             onClick={openSettings}

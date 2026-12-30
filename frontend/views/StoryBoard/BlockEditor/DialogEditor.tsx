@@ -288,6 +288,8 @@ const DialogEditorSession: React.FC<DialogEditorProps> = (props) => {
       alive.current = false;
       if (pollTimer.current) clearTimeout(pollTimer.current);
       cancelWait.current?.();
+      // 被直接卸载（离开工作台/切换页面）时尽力落盘草稿，避免 800ms 防抖窗口内丢稿
+      if (sessionRef.current?.isDirty) void sessionRef.current.flush();
     };
   }, []);
   // 外部同步和切字段才重绘 DOM；本地输入不重绘，避免光标跳动及中文输入中断。

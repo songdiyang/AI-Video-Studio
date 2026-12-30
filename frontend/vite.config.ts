@@ -156,10 +156,6 @@ export default defineConfig(({ mode }) => {
                   id.includes('node_modules/jszip')) {
                 return 'vendor';
               }
-              // FFmpeg 视频处理
-              if (id.includes('@ffmpeg/ffmpeg') || id.includes('@ffmpeg/util')) {
-                return 'ffmpeg';
-              }
             },
           },
         },

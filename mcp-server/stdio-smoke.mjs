@@ -23,7 +23,7 @@ writeFileSync(join(projectDir, 'data', 'storyboards.json'), JSON.stringify({
 writeFileSync(join(projectDir, 'data', 'character_states.json'), JSON.stringify({
   nextId: 2,
   items: [{
-    id: 1, character_id: 1, name: '白膜', is_base_model: true, is_active: false,
+    id: 1, character_id: 1, name: '初始状态', is_base_model: true, is_active: false,
     appearance: '粗糙皮肤，深色眉毛', personality: '沉默寡言',
     front_view_url: 'front.png', side_view_url: 'side.png', back_view_url: 'back.png',
     generation_status: 'completed', tags: '[]', custom_attributes: '[]',
@@ -33,7 +33,7 @@ writeFileSync(join(projectDir, 'data', 'character_states.json'), JSON.stringify(
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [join(here, 'server.mjs')],
-  env: { ...process.env, AIVS_PROJECTS_ROOT: root },
+  env: { ...process.env, AIVS_PROJECTS_ROOT: root, AIVS_DEV_API_FILE: join(root, 'no-dev-api.json') },
   stderr: 'pipe',
 });
 const client = new Client({ name: 'aivs-mcp-smoke', version: '0.0.0' });
@@ -51,7 +51,7 @@ check('tools/list 暴露齐全', tools.tools.length >= 20, `got ${tools.tools.le
 const names = tools.tools.map((t) => t.name);
 for (const required of ['list_projects', 'project_summary', 'call_api', 'list_scenes', 'update_scene', 'delete_scene',
   'create_character', 'list_character_states', 'create_character_state', 'update_character_state', 'delete_character_state',
-  'create_snapshot', 'list_snapshots']) {
+  'create_snapshot', 'list_snapshots', 'list_edits', 'create_edit', 'update_edit', 'delete_edit', 'preview_edit', 'export_edit']) {
   check(`工具存在：${required}`, names.includes(required));
 }
 
@@ -84,9 +84,9 @@ check('create_character 落盘', character.character?.id === 1);
 const charsDoc = JSON.parse(readFileSync(join(projectDir, 'data', 'characters.json'), 'utf8'));
 check('characters.json 形状正确', charsDoc.items?.length === 1 && charsDoc.nextId === 2);
 
-// 角色状态：白膜就绪 → 新建派生状态（属性变量）→ 更新 → 删除
+// 初始状态变种：初始状态就绪 → 新建初始状态变种（属性变量）→ 更新 → 删除
 const stateList = textOf(await client.callTool({ name: 'list_character_states', arguments: { projectPath: projectDir, characterId: 1 } }));
-check('list_character_states 命中白膜', stateList.states?.length === 1 && stateList.states[0].is_base_model === true && stateList.states[0].views_ready === true);
+check('list_character_states 命中初始状态', stateList.states?.length === 1 && stateList.states[0].is_base_model === true && stateList.states[0].views_ready === true);
 const createdState = textOf(await client.callTool({ name: 'create_character_state', arguments: {
   projectPath: projectDir, characterId: 1, name: '雨夜', pose: '站立',
   custom_attributes: [{ key: '情绪', value: '紧张' }],
@@ -125,11 +125,28 @@ const dialogueRejected = await client.callTool({ name: 'update_scene_dialogues',
 check('台词行内「某某：」前缀仍被拒绝', dialogueRejected.isError === true);
 
 const characterDeleted = textOf(await client.callTool({ name: 'delete_character', arguments: { projectPath: projectDir, characterId: 1, confirm: true } }));
-check('delete_character 级联清理状态并解除分镜绑定', characterDeleted.statesRemoved === 1 && characterDeleted.unboundScenes === 1);
+check('delete_character 级联清理初始状态变种并解除分镜绑定', characterDeleted.statesRemoved === 1 && characterDeleted.unboundScenes === 1);
 const afterStates = JSON.parse(readFileSync(join(projectDir, 'data', 'character_states.json'), 'utf8'));
 check('character_states.json 已清空', afterStates.items?.length === 0);
 const afterChars = JSON.parse(readFileSync(join(projectDir, 'data', 'characters.json'), 'utf8'));
 check('characters.json 已清空', afterChars.items?.length === 0);
+
+// 剪辑拼接时间线（离线路径：本冒烟屏蔽了开发者 API 发现文件）
+const editCreated = textOf(await client.callTool({ name: 'create_edit', arguments: {
+  projectPath: projectDir, name: '冒烟剪辑',
+  clips: [{ url: 'C:/fake/clip1.mp4', durationSec: 10 }, { url: 'C:/fake/clip2.mp4', durationSec: 8, inSec: 2, outSec: 6 }],
+} }));
+check('create_edit 落盘并计裁剪时长', editCreated.edit?.id === 1 && editCreated.edit?.clips?.length === 2 && editCreated.edit?.clips?.[1]?.durationSec === 4);
+const editsList = textOf(await client.callTool({ name: 'list_edits', arguments: { projectPath: projectDir } }));
+check('list_edits 汇总总时长', editsList.edits?.length === 1 && editsList.edits[0].totalDurationSec === 14);
+const editUpdated = textOf(await client.callTool({ name: 'update_edit', arguments: {
+  projectPath: projectDir, editId: 1, name: '改名剪辑', clips: [{ url: 'C:/fake/clip3.mp4', durationSec: 6 }],
+} }));
+check('update_edit 改名与替换片段', editUpdated.edit?.name === '改名剪辑' && editUpdated.edit?.clips?.length === 1);
+const editDelRejected = await client.callTool({ name: 'delete_edit', arguments: { projectPath: projectDir, editId: 1, confirm: false } });
+check('delete_edit 未确认被拒绝', editDelRejected.isError === true);
+const editDeleted = textOf(await client.callTool({ name: 'delete_edit', arguments: { projectPath: projectDir, editId: 1, confirm: true } }));
+check('delete_edit 执行且自动快照', editDeleted.ok === true && Boolean(editDeleted.snapshot?.id));
 
 const resource = await client.readResource({ uri: 'aivs://projects' });
 check('resource aivs://projects 可读', String(resource.contents?.[0]?.text || '').includes('冒烟工程'));

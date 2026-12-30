@@ -84,7 +84,8 @@ export async function restoreProjectSnapshot(
 ): Promise<void> {
   const path = await resolveLocalPath(projectId ?? null);
   if (!path) throw new Error('当前工程不是本地工程，无法恢复快照');
-  await flushAll();
+  const flushed = await flushAll();
+  if (!flushed.ok) throw new Error(`保存当前工程数据失败，已取消恢复快照：${flushed.errors[0] || '请重试'}`);
   await invoke('restore_project_snapshot', { projectPath: path, snapshotId });
   invalidateProjectCache(path);
 }

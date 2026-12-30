@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import ReactDOM from 'react-dom';
-import { Mail, X, CheckCheck, Trash2, MessageSquare, Megaphone, Bell, ChevronLeft, ClipboardList, Clock, Flag, ExternalLink, CheckCircle, XCircle, AlertTriangle, MoveDiagonal2 } from 'lucide-react';
+import { Mail, X, CheckCheck, Trash2, MessageSquare, Megaphone, Bell, ChevronLeft, ClipboardList, Clock, Flag, ExternalLink, CheckCircle, XCircle, AlertTriangle, MoveDiagonal2, FolderOpen, Play } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLanguage } from '../contexts/LanguageContext';
-import { useWorkbench } from '../contexts/WorkbenchContext';
-import { activeLongTasks, LONG_TASKS_UPDATED_EVENT, LONG_TASK_STATUS_LABEL, type LongTaskRecord } from '../services/longTasks';
+import { activeLongTasksAll, LONG_TASKS_UPDATED_EVENT, LONG_TASK_STATUS_LABEL, type LongTaskRecord } from '../services/longTasks';
 import type { MailCategory } from '../services/localMail';
 import { useTaskQueue } from './TaskQueueBubble/useTaskQueue';
 import { getViewportSize } from '../utils/runtimeMode';
@@ -34,6 +33,10 @@ interface InternalMail {
   related_task_id: number | null;
   is_read: number;
   created_at: string;
+  project_id?: number | null;
+  project_name?: string | null;
+  media_url?: string | null;
+  media_kind?: 'video' | 'image' | null;
 }
 
 const MAIL_TYPE_CONFIG: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
@@ -167,7 +170,6 @@ function renderLightMarkdown(text: string): React.ReactNode[] {
 }
 
 const InternalMailbox: React.FC = () => {
-  const { currentProject } = useWorkbench();
   // 站内信是常驻宿主：任务轮询在此启动，不再依赖已移除的悬浮任务球。
   useTaskQueue();
   const [isOpen, setIsOpen] = useState(false);
@@ -188,8 +190,8 @@ const InternalMailbox: React.FC = () => {
   const dragState = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const limit = 20;
   const refreshActiveTasks = useCallback(() => {
-    setActiveTasks(activeLongTasks(currentProject?.id ?? null));
-  }, [currentProject?.id]);
+    setActiveTasks(activeLongTasksAll());
+  }, []);
 
   useEffect(() => {
     refreshActiveTasks();
@@ -575,7 +577,7 @@ const InternalMailbox: React.FC = () => {
                     exit={{ opacity: 0, x: -20 }}
                     className="p-4"
                   >
-                    <div className="flex items-center gap-2 mb-3">
+                    <div className="flex items-center flex-wrap gap-2 mb-3">
                       {(() => {
                         const cfg = MAIL_TYPE_CONFIG[selectedMail.mail_type] || MAIL_TYPE_CONFIG.system;
                         return (
@@ -584,6 +586,16 @@ const InternalMailbox: React.FC = () => {
                           </span>
                         );
                       })()}
+                      {selectedMail.project_name && (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium max-w-[200px]"
+                          title={`工程：${selectedMail.project_name}`}
+                          style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-input)' }}
+                        >
+                          <FolderOpen className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{selectedMail.project_name}</span>
+                        </span>
+                      )}
                       <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
                         {formatTime(selectedMail.created_at)}
                       </span>
@@ -726,6 +738,28 @@ const InternalMailbox: React.FC = () => {
                             {selectedMail.content}
                           </div>
                         )}
+                        {selectedMail.media_url && selectedMail.media_kind && (
+                          <div className="mt-3">
+                            {selectedMail.media_kind === 'video' ? (
+                              <video
+                                key={selectedMail.media_url}
+                                src={selectedMail.media_url}
+                                className="w-full max-h-72 rounded-lg bg-black"
+                                style={{ border: '1px solid var(--border-color)' }}
+                                controls
+                                playsInline
+                              />
+                            ) : (
+                              <img
+                                src={selectedMail.media_url}
+                                alt={selectedMail.title}
+                                className="w-full max-h-72 rounded-lg object-contain"
+                                style={{ border: '1px solid var(--border-color)' }}
+                                loading="lazy"
+                              />
+                            )}
+                          </div>
+                        )}
                         <div className="mt-4 pt-3 flex justify-end" style={{ borderTop: '1px solid var(--border-color)' }}>
                           <button
                             onClick={() => deleteMail(selectedMail.id)}
@@ -757,6 +791,11 @@ const InternalMailbox: React.FC = () => {
                             <div key={task.jobId}>
                               <div className="flex items-center gap-2 text-[11px]">
                                 <span className="min-w-0 flex-1 truncate text-(--text-primary)">{task.title}</span>
+                                {task.projectName && (
+                                  <span className="shrink-0 max-w-24 truncate text-[10px] text-(--text-secondary)" title={`工程：${task.projectName}`}>
+                                    {task.projectName}
+                                  </span>
+                                )}
                                 <span className="shrink-0 text-[10px] text-(--text-muted)">{LONG_TASK_STATUS_LABEL[task.status]} {task.progress}%</span>
                               </div>
                               <div className="mt-1 h-1 overflow-hidden rounded-full bg-(--bg-input)">
@@ -806,9 +845,49 @@ const InternalMailbox: React.FC = () => {
                                 <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                                   {mail.content}
                                 </p>
-                                <span className="text-[10px] mt-1 block" style={{ color: 'var(--text-muted)' }}>
-                                  {formatTime(mail.created_at)}
-                                </span>
+                                {mail.media_url && mail.media_kind && (
+                                  <div
+                                    className="mt-1.5 relative w-24 h-14 rounded-md overflow-hidden"
+                                    style={{ border: '1px solid var(--border-color)', backgroundColor: 'var(--bg-input)' }}
+                                  >
+                                    {mail.media_kind === 'video' ? (
+                                      <>
+                                        <video
+                                          src={`${mail.media_url}#t=0.1`}
+                                          className="w-full h-full object-cover"
+                                          muted
+                                          playsInline
+                                          preload="metadata"
+                                        />
+                                        <span className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
+                                          <Play className="w-4 h-4 text-white fill-white" />
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <img
+                                        src={mail.media_url}
+                                        alt={mail.title}
+                                        className="w-full h-full object-cover"
+                                        loading="lazy"
+                                      />
+                                    )}
+                                  </div>
+                                )}
+                                <div className="flex items-center flex-wrap gap-2 mt-1 min-w-0">
+                                  {mail.project_name && (
+                                    <span
+                                      className="inline-flex items-center gap-1 text-[10px] min-w-0 max-w-full"
+                                      title={`工程：${mail.project_name}`}
+                                      style={{ color: 'var(--text-secondary)' }}
+                                    >
+                                      <FolderOpen className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">{mail.project_name}</span>
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                                    {formatTime(mail.created_at)}
+                                  </span>
+                                </div>
                               </div>
                               <button
                                 onClick={e => { e.stopPropagation(); deleteMail(mail.id); }}

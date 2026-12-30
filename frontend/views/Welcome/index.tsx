@@ -71,9 +71,9 @@ const Welcome: React.FC = () => {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const activate = useCallback((meta: ProjectMetadata) => {
+  const activate = useCallback(async (meta: ProjectMetadata) => {
     const project = mapLocalProject(meta);
-    switchProject(project);
+    if (!(await switchProject(project))) return;
     localStorage.setItem('nanostory_last_project_id', String(project.id));
     navigate('/');
   }, [switchProject, navigate]);
@@ -100,7 +100,7 @@ const Welcome: React.FC = () => {
       return;
     }
     try {
-      activate(await openProject(meta.path));
+      await activate(await openProject(meta.path));
     } catch (err) {
       showToast(toErrorMessage(err) || w.openFailed, 'error');
       void loadRecent();
@@ -198,7 +198,7 @@ const Welcome: React.FC = () => {
       const recentPath = recent[0]?.path;
       if (recentPath) {
         try {
-          activate(await openProject(recentPath));
+          await activate(await openProject(recentPath));
           return;
         } catch {
           // 打开最近工程失败：改用应用级设置标签

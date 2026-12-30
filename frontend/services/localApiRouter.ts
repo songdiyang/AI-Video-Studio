@@ -14,6 +14,7 @@ import {
   writeDoc,
   resolveLocalPath,
   getActiveProjectPath,
+  getActiveProjectId,
   projectIdForPath,
 } from './localStore';
 import { routeAiAssistantSessions } from './localAiAssistant';
@@ -34,6 +35,9 @@ import { routeMisc } from './localMisc';
 import { routeRest } from './localRest';
 import { routeResourceLibrary } from './localResourceLibrary';
 import { routeLocalMail } from './localMail';
+import { routeEdits } from './edits';
+import { routeFrameHistory, applySceneMediaPatch } from './frameHistory';
+import { evaluateCharacterConsistency, ensureCharacterConsistentBeforeVideo } from './characterConsistency';
 import { handleDevRoutes } from './devApiRoutes';
 import { toErrorMessage } from '../utils/errorMessage';
 
@@ -270,22 +274,11 @@ async function handleSceneContentPatch(idStr: string, body: any): Promise<Respon
 async function handleSceneMediaPatch(idStr: string, body: any): Promise<Response> {
   const path = await pathFor(body?.projectId);
   if (!path) return jsonResponse({ message: '未打开本地工程' }, 400);
-  const doc = await loadStoryboards(path);
   const id = Number(idStr);
-  const scene = doc.scenes.find((s) => s.id === id);
+  // 统一走 frameHistory.applySceneMediaPatch：媒体实际变化时自动记一条历史版本，
+  // 并支持显式传 null 清空首/尾帧与视频（旧实现会忽略 null）。
+  const scene = await applySceneMediaPatch(path, id, body || {});
   if (!scene) return jsonResponse({ message: '分镜不存在' }, 404);
-  const startFrame = body?.startFrame ?? body?.first_frame_url;
-  const endFrame = body?.endFrame ?? body?.last_frame_url;
-  const videoUrl = body?.videoUrl ?? body?.video_url;
-  const imageUrl = body?.imageUrl ?? body?.image_url;
-  if (startFrame !== undefined && startFrame !== null) scene.first_frame_url = startFrame;
-  if (imageUrl !== undefined && imageUrl !== null) {
-    scene.image_ref = imageUrl;
-    if (!scene.first_frame_url) scene.first_frame_url = imageUrl;
-  }
-  if (endFrame !== undefined && endFrame !== null) scene.last_frame_url = endFrame;
-  if (videoUrl !== undefined && videoUrl !== null) scene.video_url = videoUrl;
-  saveStoryboards(path, doc);
   return jsonResponse(scene);
 }
 
@@ -523,9 +516,48 @@ async function route(url: URL, method: string, body: any): Promise<Response | nu
   if ((mt = pathname.match(/^\/api\/storyboards\/scene\/(\d+)$/)) && m === 'DELETE') return handleSceneDelete(mt[1]);
   if ((mt = pathname.match(/^\/api\/storyboards\/(\d+)\/content$/)) && m === 'PATCH') return handleSceneContentPatch(mt[1], body || {});
   if ((mt = pathname.match(/^\/api\/storyboards\/(\d+)\/media$/)) && m === 'PATCH') return handleSceneMediaPatch(mt[1], body || {});
+  // 分镜历史版本（首尾帧 + 视频）：列表 / 恢复 / 删除
+  if ((mt = pathname.match(/^\/api\/storyboards\/(\d+)\/frame-history(?:\/(restore))?$/))) {
+    const sbId = num(mt[1]);
+    const action = mt[2] || '';
+    const path = await pathFor(body?.projectId ?? url.searchParams.get('projectId'));
+    const res = await routeFrameHistory(path, sbId, action, m, body || {});
+    if (res) return res;
+  }
+  // 角色一致性校验（出视频前置；fix=true 时不相似自动重出首帧）
+  if ((mt = pathname.match(/^\/api\/storyboards\/(\d+)\/character-check$/)) && (m === 'POST' || m === 'GET')) {
+    const sbId = num(mt[1]);
+    const rawPid = body?.projectId ?? url.searchParams.get('projectId');
+    let projectId = Number(rawPid);
+    if (!Number.isFinite(projectId) || projectId <= 0) {
+      projectId = getActiveProjectId() ?? (projectIdForPath(getActiveProjectPath()) ?? NaN);
+    }
+    if (!Number.isFinite(projectId) || projectId <= 0) {
+      return jsonResponse({ message: '缺少 projectId（当前无活动工程）' }, 400);
+    }
+    try {
+      if (body?.fix === true) {
+        const run = await ensureCharacterConsistentBeforeVideo(projectId, sbId, {
+          maxRegenerations: body?.maxRegenerations,
+          imageModel: body?.imageModel,
+          modelName: body?.modelName,
+          aspectRatio: body?.aspectRatio,
+          resolution: body?.resolution,
+        });
+        return jsonResponse({ report: run, fixed: !!run.regenerated, blocked: !!run.blocked });
+      }
+      const report = await evaluateCharacterConsistency(projectId, sbId, {
+        frameUrl: body?.frameUrl,
+        modelName: body?.modelName,
+      });
+      return jsonResponse({ report });
+    } catch (err) {
+      return jsonResponse({ message: toErrorMessage(err) || '角色一致性校验失败' }, 400);
+    }
+  }
   // 分镜出图/出视频前置校验：必须真实实现。
   // 该端点此前不存在，未命中会被兜底成 200 + 空对象，前端预检据此认为「一切就绪」，
-  // 于是角色白膜、影棚图、道具图都还没生成就能凭空出首帧。
+  // 于是角色初始状态、影棚图、道具图都还没生成就能凭空出首帧。
   if ((mt = pathname.match(/^\/api\/storyboards\/(\d+)\/validate$/)) && m === 'GET') {
     const type = url.searchParams.get('type') === 'video' ? 'video' : 'frame';
     const result = await checkStoryboardReadiness(null, mt[1], type);
@@ -653,6 +685,12 @@ async function route(url: URL, method: string, body: any): Promise<Response | nu
   if ((mt = pathname.match(/^\/api\/props\/(\d+)$/))) {
     if (m === 'PUT') return handlePropUpdate(mt[1], body || {});
     if (m === 'DELETE') return handlePropDelete(mt[1]);
+  }
+
+  // ---- 剪辑拼接时间线（片段排序/裁剪、应用内预览、原生 ffmpeg 导出）----
+  if (pathname === '/api/edits' || pathname.startsWith('/api/edits/')) {
+    const res = await routeEdits(url, m, body);
+    if (res) return res;
   }
 
   // ---- 用户自定义风格预设（/api/projects/my-styles，本地持久化）----

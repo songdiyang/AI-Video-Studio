@@ -19,6 +19,7 @@ import AssetGateNotice from './components/AssetGateNotice';
 import VideoHistorySidebar from './components/VideoHistorySidebar';
 import { getViewportSize } from '../../utils/runtimeMode';
 import { toErrorMessage } from '../../utils/errorMessage';
+import type { EditorSessionHandle } from '../../components/ContentEditorPanel';
 
 const POPOVER_GAP = 4;
 const POPOVER_EDGE = 8;
@@ -85,7 +86,7 @@ const AnchoredPopover: React.FC<{
   );
 };
 
-/** 角色选择器：Chip 标签 + 添加下拉 + 点击预览角色长相（增强：显示白膜/服装状态） */
+/** 角色选择器：Chip 标签 + 添加下拉 + 点击预览角色长相（增强：显示初始状态/服装状态） */
 const CharacterTagSelector: React.FC<{
   characters: string[];
   projectCharacters: { id: number; name: string; image_url?: string; front_view_url?: string; base_appearance?: string; outfit_appearance?: string; has_base_model?: number | boolean; has_base_model_views?: number | boolean; states_count?: number; active_state_name?: string; active_state_outfit?: string; active_state_image_url?: string; base_front_view_url?: string }[];
@@ -140,7 +141,7 @@ const CharacterTagSelector: React.FC<{
         const hasBase = charData?.has_base_model;
         const hasReadyViews = !!(charData?.has_base_model_views);
         const stateLabel = charData?.active_state_name;
-        // 没有白膜/图片的角色显示灰色，提示资产不完善
+        // 没有初始状态/图片的角色显示灰色，提示资产不完善
         const isIncomplete = !hasReadyViews;
         return (
           <span
@@ -150,7 +151,7 @@ const CharacterTagSelector: React.FC<{
                 ? 'bg-amber-500/10 text-amber-400/90 border border-dashed border-amber-500/30'
                 : 'bg-blue-500/10 text-blue-300 border border-blue-500/20'
             }`}
-            title={isIncomplete ? '该角色尚未生成白膜，请在资源面板完善资产' : stateLabel ? `${name} · ${stateLabel}` : name}
+            title={isIncomplete ? '该角色尚未生成初始状态，请在资源面板完善资产' : stateLabel ? `${name} · ${stateLabel}` : name}
           >
             {charImageUrl ? (
               <img src={charImageUrl} alt={name} className={`w-3.5 h-3.5 rounded-full object-cover shrink-0 ${isIncomplete ? 'opacity-50' : ''}`} />
@@ -230,13 +231,13 @@ const CharacterTagSelector: React.FC<{
                       ? 'opacity-50 cursor-not-allowed text-(--text-muted)'
                       : selected ? 'bg-blue-500/20 text-blue-400' : 'hover:bg-(--bg-card-hover) text-(--text-secondary)'
                   }`}
-                  title={isDisabled ? '请先生成白膜设定图后再添加到分镜' : ''}
+                  title={isDisabled ? '请先生成初始状态设定图后再添加到分镜' : ''}
                 >
                   {selected ? <Check className="w-3 h-3 shrink-0" /> : <div className="w-3 h-3 shrink-0" />}
                   {charImg ? <img src={charImg} alt={c.name} className="w-4 h-4 rounded-full object-cover shrink-0" /> : null}
                   <span className="truncate">{c.name}</span>
                   {isDisabled ? (
-                    <span className="text-[9px] text-red-400/80 shrink-0 whitespace-nowrap">缺少状态</span>
+                    <span className="text-[9px] text-red-400/80 shrink-0 whitespace-nowrap">缺少初始状态</span>
                   ) : (
                     <>
                       {Boolean(c.has_base_model) && <Star className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
@@ -758,28 +759,87 @@ const DescriptionEditor: React.FC<{
   multimodalModel?: string;
   onUpdateBaseDescription?: (baseDescription: string) => Promise<boolean>;
   onUpdateDescription?: (description: string) => Promise<boolean>;
-}> = ({ scene, projectId, multimodalModel, onUpdateBaseDescription }) => {
-  const [text, setText] = useState(scene.baseDescription || scene.description || '');
+  onRegisterEditor?: (handle: EditorSessionHandle | null) => void;
+}> = ({ scene, projectId, multimodalModel, onUpdateBaseDescription, onRegisterEditor }) => {
+  const initialText = scene.baseDescription ?? scene.description ?? '';
+  const [text, setText] = useState(initialText);
   const [isSaving, setIsSaving] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const { showToast } = useToast();
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const textRef = useRef(text);
+  const savedRef = useRef(initialText);
+  const dirtyRef = useRef(false);
+  const savingRef = useRef<Promise<boolean> | null>(null);
+  const aliveRef = useRef(true);
 
   // 当外部 scene 变化时同步文本
   useEffect(() => {
-    setText(scene.baseDescription || scene.description || '');
+    const next = scene.baseDescription ?? scene.description ?? '';
+    savedRef.current = next;
+    dirtyRef.current = false;
+    setText(next);
+    textRef.current = next;
   }, [scene.id, scene.baseDescription, scene.description]);
 
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+
+  // 立即落盘草稿（供顶部保存 / 切工程 / 关闭窗口调用）；保存期间的新输入继续排空
+  const saveNow = useCallback((): Promise<boolean> => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (savingRef.current) return savingRef.current;
+    if (!onUpdateBaseDescription || !dirtyRef.current) return Promise.resolve(true);
+    const task = (async () => {
+      try {
+        while (dirtyRef.current && textRef.current !== savedRef.current) {
+          const value = textRef.current;
+          if (aliveRef.current) setIsSaving(true);
+          const ok = await onUpdateBaseDescription(value);
+          if (ok === false) return false;
+          savedRef.current = value;
+          if (textRef.current === value) dirtyRef.current = false;
+        }
+        return true;
+      } catch (err) {
+        console.warn('[DescriptionEditor] 保存分镜描述失败:', err);
+        return false;
+      } finally {
+        if (aliveRef.current) setIsSaving(false);
+        savingRef.current = null;
+      }
+    })();
+    savingRef.current = task;
+    return task;
+  }, [onUpdateBaseDescription]);
+
+  const flushRef = useRef(saveNow);
+  flushRef.current = saveNow;
+  const handleRef = useRef<EditorSessionHandle>({ flush: () => flushRef.current() });
+  useEffect(() => {
+    onRegisterEditor?.(handleRef.current);
+    return () => onRegisterEditor?.(null);
+  }, [onRegisterEditor]);
+  useEffect(() => () => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    // 非宿主主动切换（如切换提示词模式）时尽力保存，避免 800ms 防抖窗口内丢稿
+    if (dirtyRef.current) void flushRef.current();
+  }, []);
+
   // 防抖保存
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleChange = (value: string) => {
     setText(value);
+    textRef.current = value;
+    dirtyRef.current = value !== savedRef.current;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(async () => {
-      if (onUpdateBaseDescription) {
-        setIsSaving(true);
-        await onUpdateBaseDescription(value);
-        setIsSaving(false);
-      }
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void saveNow();
     }, 800);
   };
 
@@ -1030,6 +1090,8 @@ export interface ScenePreviewPanelProps {
   onMultimodalModelChange?: (model: string) => void;
   /** 隐藏导演空间（用于在BottomPanel中独立显示） */
   hideDirectorSpace?: boolean;
+  /** 注册当前场景激活编辑器（描述/提示词草稿）的统一保存句柄 */
+  onRegisterEditor?: (handle: EditorSessionHandle | null) => void;
 }
 
 const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
@@ -1065,7 +1127,8 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
   videoModel: propVideoModel,
   onImageModelChange,
   onVideoModelChange,
-  hideDirectorSpace = false
+  hideDirectorSpace = false,
+  onRegisterEditor,
 }) => {
   const [showStartFrame, setShowStartFrame] = useState(true);
   const [promptMode, setPromptMode] = useState<'description' | 'image' | 'video'>('description');
@@ -1205,6 +1268,19 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
       showToast('恢复版本失败', 'error');
     }
   };
+
+  // 历史版本写入/恢复/删除后刷新下拉列表缓存；下拉打开时即时重载
+  useEffect(() => {
+    const onHistoryUpdated = (e: Event) => {
+      const detail = (e as CustomEvent).detail || {};
+      if (detail.storyboardId != null && Number(detail.storyboardId) !== Number(scene?.id)) return;
+      setHistoryVersions([]);
+      if (showHistory) void loadHistoryVersions();
+    };
+    window.addEventListener('aivs:frame-history-updated', onHistoryUpdated as EventListener);
+    return () => window.removeEventListener('aivs:frame-history-updated', onHistoryUpdated as EventListener);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene?.id, showHistory]);
 
   const isGeneratingImage = imageTask?.status === 'pending' || imageTask?.status === 'running';
   const isGeneratingVideo = videoTask?.status === 'pending' || videoTask?.status === 'running';
@@ -2427,7 +2503,7 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
               <span className="text-xs font-semibold text-(--text-muted) uppercase tracking-wider">
                 导演空间
               </span>
-              {/* 生成模式状态标签 - 轻量化 */}
+              {/* 生成模式初始状态变种标签 - 轻量化 */}
               {!scene.hasAction ? (
                 // 静止模式
                 scene.startFrame ? (
@@ -2546,6 +2622,7 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
                   multimodalModel={multimodalModel}
                   onUpdateBaseDescription={onUpdateBaseDescription}
                   onUpdateDescription={onUpdateDescription}
+                  onRegisterEditor={onRegisterEditor}
                 />
               ) : (
                 <BlockEditor
@@ -2554,6 +2631,7 @@ const ScenePreviewPanel: React.FC<ScenePreviewPanelProps> = ({
                   projectId={projectId || undefined}
                   scriptId={scriptId || undefined}
                   promptMode={promptMode}
+                  onRegisterEditor={onRegisterEditor}
                   basePrompt={scene.baseDescription || ''}
                   initialBlocks={(() => {
                     const text = promptMode === 'video'

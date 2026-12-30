@@ -11,12 +11,13 @@ import MemoryPanel from './MemoryPanel';
 import { isLongTaskCapable } from '../../services/aiAssistant';
 import { getWorkflowStatus } from '../../hooks/useWorkflow';
 import { analyzeScript, optimizeScript, generateScriptStream, type ScriptAnalysisResult, type ScriptWriterInfo } from '../../services/scripts';
+import { formatScriptWithLineNumbers } from '../../services/scriptPartialEdit';
 import { listLongTasks, registerLongTask, updateLongTask, LONG_TASK_STATUS_LABEL } from '../../services/longTasks';
 import { loadProjectGenerationSettings, loadEffectiveWriter } from '../../services/projectSettings';
 import { listActiveMemories, touchMemories, loadMemoryFlags } from '../../services/agentMemory';
 import { probeMediaBatch, formatBytes, formatResolution, toVisionImageUrls } from '../../services/mediaInfo';
 import { SCRIPT_ANALYSIS_EVENT, consumePendingScriptAnalysis, type ScriptAnalysisRequest } from '../../services/scriptAnalysisBridge';
-import { pushInternalMail } from '../../services/localMail';
+import { pushTaskResultMail } from '../../services/localMail';
 import { chatStorageKey, activeSessionStorageKey, openTabsStorageKey } from './scopeStorage';
 import { getViewportSize } from '../../utils/runtimeMode';
 import { toErrorMessage } from '../../utils/errorMessage';
@@ -36,6 +37,7 @@ import {
   verifyProjectState,
   annotateUnexecutedIntent,
   getWelcomeMessage,
+  dedupeMessagesById,
   estimateTokens,
   estimateMessageTokens,
   CONTEXT_WINDOW_OPTIONS,
@@ -48,7 +50,7 @@ import { actionErrorText, actionSuccessText, actionFail, isActionFailure } from 
 import { IRREVERSIBLE_ACTIONS, MANUAL_ONLY_ACTIONS, getActionConfirmCopy, requiresUserConfirm } from '../../services/agentActionCatalog';
 import { refreshAgentContext, truncateScriptContent } from '../../services/agentContextRefresh';
 import { snapshotBeforeDestructive } from '../../services/projectSnapshots';
-import { runAgentLoop, type AgentLoopResult } from '../../services/agentOrchestrator';
+import { runAgentLoop, getSettingsOnlyBlockedActions, type AgentLoopResult } from '../../services/agentOrchestrator';
 import { saveLoopState, loadLoopState, clearLoopState, buildInterruptionNotice, isInterruptionNotice, beginLoopRun, endLoopRun, isLoopRunActive } from '../../services/agentLoopState';
 import { buildProjectImageIndex, resolveImageTargets as locateImageTargets } from '../../services/projectImageIndex';
 import { buildSceneInspectionReport } from '../../services/sceneInspection';
@@ -239,7 +241,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw) as ChatMessageData[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          setMessages(parsed);
+          setMessages(dedupeMessagesById(parsed));
           return;
         }
       }
@@ -426,7 +428,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       // 过期响应丢弃：期间已有更新的加载或消息更新（压缩/发送/中断告知）
       if (sessionLoadSeqRef.current !== seq) return;
       if (data.success) {
-        const loaded = (data.messages || []) as ChatMessageData[];
+        const loaded = dedupeMessagesById((data.messages || []) as ChatMessageData[]);
         const msgs = consumeInterruptionNotice(sessionId, loaded.length > 0 ? loaded : [getWelcomeMessage(!!projectId)]);
         messagesCacheRef.current.set(sessionId, msgs);
         setCurrentSessionId(sessionId);
@@ -445,6 +447,11 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   }, [activeSessionKey, showToast, messages, onAction, openTabInList, consumeInterruptionNotice]);
 
   const createNewSession = useCallback(async () => {
+    // 新建会话立即作废在途的会话水合/切换响应：否则「刚建的新会话」会被迟到的旧会话
+    // 消息覆盖，表现为新会话里显示上一个任务。序列号提前推进，请求返回后再推进一次。
+    sessionLoadSeqRef.current++;
+    // 新建标签要立即落盘（水合闸门若尚未放行，提前放行避免打开集只在内存里）
+    hydratedTabsRef.current = true;
     // 保存当前会话的消息到缓存
     const prevSid = currentSessionIdRef.current;
     if (prevSid !== null) {
@@ -452,8 +459,13 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     }
     const id = await apiCreateSession();
     if (id) {
+      sessionLoadSeqRef.current++;
+      // 同步更新 ref：await 期间旧会话的异步回调必须立刻看到新会话，不能串写界面
+      currentSessionIdRef.current = id;
       setCurrentSessionId(id);
       try { localStorage.setItem(activeSessionKey, String(id)); } catch { /* ignore */ }
+      // 清掉旧会话遗留的显示缓存，避免面板重挂载时 loadMessages 先把上一任务闪出来
+      try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
       setMessages([getWelcomeMessage(!!projectId)]);
       setIsLoading(false);
       setStreamingId(null);
@@ -461,7 +473,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     } else {
       showToast('创建会话失败', 'error');
     }
-  }, [apiCreateSession, activeSessionKey, showToast, messages]);
+  }, [apiCreateSession, activeSessionKey, storageKey, showToast, messages]);
 
   const deleteSessionFn = useCallback(async (sessionId: number) => {
     try {
@@ -582,6 +594,8 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     (async () => {
       const list = await fetchSessions();
       if (cancelled) return;
+      // 水合期间用户已新建/切换到自己的会话：不得用挂载时的旧快照把界面切回旧会话
+      if (currentSessionIdRef.current !== null) return;
       const validIds = new Set(list.map((s) => s.id));
 
       // 丢弃已被删除的会话；首次使用（无落盘记录）只打开上次激活/最新一条，不把全部历史铺成标签
@@ -1005,6 +1019,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       const autoTitle = (text || scriptContents.map((s) => s.name).join('、') || '新会话').slice(0, 20);
       sendSid = await apiCreateSession(autoTitle);
       if (sendSid) {
+        sessionLoadSeqRef.current++;
         setCurrentSessionId(sendSid);
         currentSessionIdRef.current = sendSid; // 同步更新 ref，确保后续 updateSessionMessages 能正确匹配
         try { localStorage.setItem(activeSessionKey, String(sendSid)); } catch { /* ignore */ }
@@ -1185,7 +1200,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           };
 
           // 多轮上下文刷新：contextPayload 是发送瞬间的快照，循环内 create/update/delete
-          // 会让它过期。每轮请求前用工作台实时实体重建（工程级设置/记忆/写手沿用 base），
+          // 与改工程设置都会让它过期。每轮请求前用工作台实时实体与最新工程设置重建，
           // 第 0 轮保持发送瞬间的 RAG 剧本片段，后续轮改用最新全量截断清单。
           let liveContext: any = contextPayload;
           const refreshLiveContext = async () => {
@@ -1195,10 +1210,35 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
             if ((!resolvedScenes || resolvedScenes.length === 0) && projectId) {
               resolvedScenes = await fetchProjectScenes(projectId);
             }
+            let settingsOverride: Record<string, any> | undefined;
+            if (projectIdRef.current) {
+              try {
+                const [s, writer] = await Promise.all([
+                  loadProjectGenerationSettings(projectIdRef.current),
+                  loadEffectiveWriter(projectIdRef.current),
+                ]);
+                settingsOverride = {
+                  artStyle: s.artStyle ?? '',
+                  artStylePrompt: s.artStylePrompt ?? '',
+                  tempArtStylePrompt: s.tempArtStylePrompt ?? '',
+                  tempArtStyleNote: s.tempArtStyleNote ?? '',
+                  writerKey: s.writerKey,
+                  writerName: writer?.writer?.name ?? '',
+                  writerStylePrompt: writer?.stylePrompt ?? '',
+                  writerNote: writer?.note ?? '',
+                  tempWriterKey: writer?.temp ? writer.key : '',
+                  tempWriterName: writer?.temp ? (writer.writer?.name ?? '') : '',
+                  tempWriterNote: writer?.temp ? writer.note : '',
+                };
+              } catch {
+                // 读取失败沿用发送瞬间的快照
+              }
+            }
             liveContext = refreshAgentContext(contextPayload as any, live, {
               scenes: resolvedScenes || [],
               longTasks: listLongTasks(projectIdRef.current).slice(0, 10),
               maxScriptChars: MAX_SCRIPT_CHARS,
+              settings: settingsOverride,
             });
           };
 
@@ -1690,7 +1730,14 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     const sid = originSid === undefined ? currentSessionIdRef.current : originSid;
 
     // 登记本工程长任务：站内信任务区展示、后台轮询与模型上下文共用（其它工程不可见）
-    if (jobId) registerLongTask({ jobId, title, kind, sessionId: sid, projectId: projectIdRef.current });
+    if (jobId) registerLongTask({
+      jobId,
+      title,
+      kind,
+      sessionId: sid,
+      projectId: projectIdRef.current,
+      projectName: projectIdRef.current === projectId ? projectName ?? null : null,
+    });
 
     // 同一 jobId 只挂一张卡：单次点击、自动执行建议、agent 循环共用 handleAction，
     // 若同一作业结果被重复回报不应产生两张并行的轮询卡片。
@@ -1698,7 +1745,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     if (existing && jobId && existing.some((m) => m.task && m.task.jobId === jobId)) return;
     updateSessionMessages(sid, (prev) => [...prev, cardMsg]);
     if (sid) archiveMessage(sid, cardMsg);
-  }, [TASK_CARD_KIND, TASK_ACTION_LABEL, TASK_KIND_LABEL, updateSessionMessages, archiveMessage]);
+  }, [TASK_CARD_KIND, TASK_ACTION_LABEL, TASK_KIND_LABEL, updateSessionMessages, archiveMessage, projectId, projectName]);
 
   // 将动作结果作为一条对话消息挂载到发起会话，避免全局 toast 弹窗
   const appendActionResult = useCallback((text: string, originSid?: number | null) => {
@@ -1771,7 +1818,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 const state = (payload.states || []).find((item: any) => Number(item.id) === stateId);
                 if (!state || !state.front_view_url || !state.side_view_url || !state.back_view_url) {
                   status = 'failed';
-                  note = '工作流虽完成，但角色状态未写入完整三视图，必须重新生成';
+                  note = '工作流虽完成，但初始状态变种未写入完整三视图，必须重新生成';
                 }
               }
             }
@@ -1905,6 +1952,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     // AI 生成剧本：正文只写入剧本服务；对话内始终只保留一张受控行为卡片。
     if (action === 'generate_script') {
       const targetProjectId = Number(params?.projectId || projectId);
+      const mailProjectName = targetProjectId === projectId ? projectName ?? null : null;
       const episodeNumber = params?.episodeNumber ? Number(params.episodeNumber) : undefined;
       const currentSid = originSid === undefined ? currentSessionIdRef.current : originSid;
       const cardId = `script-gen-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1947,13 +1995,17 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
       };
       const notifyTerminal = (terminal: 'completed' | 'failed', error?: string) => {
         const completed = terminal === 'completed';
-        pushInternalMail({
-          title: completed ? `任务完成：${cardTask.title}` : `任务未完成：${cardTask.title}`,
-          content: completed
-            ? `「${cardTask.title}」已完成，剧本已保存到左侧面板。`
-            : `「${cardTask.title}」生成失败${error ? `：${error}` : '。'}`,
-          mail_type: completed ? 'system' : 'warning',
+        const scope = mailProjectName ? `工程「${mailProjectName}」中的` : '';
+        pushTaskResultMail({
+          title: cardTask.title,
+          outcome: completed ? 'completed' : 'failed',
           dedupe_key: cardTask.jobId ? `job:${cardTask.jobId}:${terminal}` : `script:${cardId}:${terminal}`,
+          project_id: targetProjectId,
+          project_name: mailProjectName,
+          error: error || null,
+          content: completed
+            ? `${scope}「${cardTask.title}」已完成，剧本已保存到左侧面板。`
+            : `${scope}「${cardTask.title}」生成失败${error ? `：${error}` : '。'}`,
         });
       };
       const failGeneration = (error: string, notify = true) => {
@@ -2088,6 +2140,7 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           kind: 'script',
           sessionId: currentSid,
           projectId: targetProjectId,
+          projectName: mailProjectName,
         });
 
         // 云端工作流在同一张卡片上轮询到终态；完成前不把控制权交给模型输出总结。
@@ -2167,12 +2220,11 @@ const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         if (!content) {
           return `剧本${describe(target)}正文为空。请如实告知用户，或先让用户确认要写入哪本剧本。`;
         }
+        const { lineCount, text: numbered } = formatScriptWithLineNumbers(content);
         const shown = content.length > MAX
-          ? content.slice(0, MAX) + `
-[…正文已截断，原长 ${content.length} 字符…]`
-          : content;
-        return `剧本《${target?.title || '未命名'}》(ID:${target?.id ?? '-'}) 正文：
-${shown}`;
+          ? `${numbered.slice(0, MAX)}\n[…正文已截断，原长 ${content.length} 字符，共 ${lineCount} 行…]`
+          : numbered;
+        return `剧本《${target?.title || '未命名'}》(ID:${target?.id ?? '-'}) 正文（共 ${lineCount} 行；每行前的「行号│」仅用于 update_script 的 edits.startLine/endLine 定位，不属于正文）：\n${shown}`;
       } catch (e) {
         return `读取剧本失败：${toErrorMessage(e) || e}`;
       }
@@ -2341,8 +2393,14 @@ ${shown}`;
     autoExecutedRef.current.add(last.id);
     // 人工动作（剧本优化/分析）需要用户手动点击；删除类不可逆动作同样不自动执行——气泡上会显示按钮，用户点击后还要二次确认。
     // inspect_quality 在单轮路径也执行：它只是把质检素材与提示填进输入区，是否发送仍由用户决定。
+    // 单轮路径同样守住「改设置不生成内容」：换画风/写手/参数对话里误出的内容生成动作不自动执行。
+    const legacyGuardHistory = messages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '' }));
+    const legacyLastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    const legacySettingsBlocked = getSettingsOnlyBlockedActions(legacyGuardHistory, legacyLastUserText);
     const targets = last.suggestions.filter((s) =>
-      !MANUAL_ONLY_ACTIONS.has(s.action) && !requiresUserConfirm(s.action)
+      !MANUAL_ONLY_ACTIONS.has(s.action) && !requiresUserConfirm(s.action) && !legacySettingsBlocked.has(s.action)
     );
     if (targets.length === 0) return;
     // 锁定发起会话：内层定时器不在本 effect 的清理范围内（取消会丢失已标记执行的动作），
@@ -2552,10 +2610,10 @@ ${shown}`;
       <div className="flex-1 overflow-y-auto relative">
         {/* 空态不渲染任何欢迎/引导内容（水印/问候卡均已移除） */}
         <div className="px-3 py-3 space-y-3 relative z-1">
-          {/* 历史存档里的 welcome 占位消息一并过滤，渲染层兜底 */}
-          {messages.filter((m) => m.id !== 'welcome').map((msg) => (
+          {/* 历史存档里的 welcome 占位消息一并过滤，渲染层兜底；key 追加序号兜底重复 id */}
+          {messages.filter((m) => m.id !== 'welcome').map((msg, idx) => (
             <ChatMessageComponent
-              key={msg.id}
+              key={`${msg.id}-${idx}`}
               message={msg}
               onAction={handleAction}
               onAskAnswer={handleAskAnswer}

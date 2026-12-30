@@ -38,7 +38,7 @@ function normalizeSceneUrls<T extends Record<string, any>>(scene: T): T {
   return result as T;
 }
 
-/** 规范化角色状态数据中的所有 MinIO URL */
+/** 规范化初始状态变种数据中的所有 MinIO URL */
 function normalizeStateUrls<T extends Record<string, any>>(state: T): T {
   if (!state) return state;
   const urlFields = ['image_url', 'front_view_url', 'side_view_url', 'back_view_url'];
@@ -55,6 +55,8 @@ function normalizeStateUrls<T extends Record<string, any>>(state: T): T {
       image_url: ep.image_url ? normalizeStorageUrl(ep.image_url) : ep.image_url,
     }));
   }
+  // 历史工程把初始状态存成了旧称「白膜」，读取时归一为现名（不改磁盘数据）
+  if (result.is_base_model && result.name === '白膜') result.name = '初始状态';
   return result as T;
 }
 
@@ -83,7 +85,7 @@ export interface Character {
   name: string;
   description: string;
   appearance: string;
-  base_appearance?: string;   // 白膜体貌描述（不含服装的身体特征）
+  base_appearance?: string;   // 初始状态体貌描述（不含服装的身体特征）
   outfit_appearance?: string; // 服装外貌描述（服装、配饰等可更换装饰）
   personality: string;
   gender?: 'male' | 'female' | 'unknown';
@@ -105,13 +107,13 @@ export interface Character {
   project_name?: string;
   states_count?: number;
   use_reference_images?: boolean;
-  // 白膜/服装状态概要（来自 getByProject API 的 LEFT JOIN）
-  base_model_image_url?: string;     // 白膜正面图 URL
-  has_base_model_views?: number; // 是否已生成白膜三视图（0/1）
-  active_state_name?: string;        // 当前激活状态名称
-  active_state_outfit?: string;      // 当前激活状态服装描述
-  active_state_image_url?: string;   // 当前激活状态正面图
-  first_state_front_view_url?: string; // 第一个角色状态的正面图（白膜优先，列表预览用）
+  // 初始状态/服装/初始状态变种概要（来自 getByProject API 的 LEFT JOIN）
+  base_model_image_url?: string;     // 初始状态正面图 URL
+  has_base_model_views?: number; // 是否已生成初始状态三视图（0/1）
+  active_state_name?: string;        // 当前激活初始状态变种名称
+  active_state_outfit?: string;      // 当前激活初始状态变种服装描述
+  active_state_image_url?: string;   // 当前激活初始状态变种正面图
+  first_state_front_view_url?: string; // 第一个初始状态变种的正面图（初始状态优先，列表预览用）
   created_at: string;
   updated_at: string;
 }
@@ -186,7 +188,7 @@ export interface HeldPropsRef {
   project_id: number;
 }
 
-// 角色状态关联的道具信息
+// 初始状态变种关联的道具信息
 export interface EquippedProp {
   prop_id: number;
   name: string;
@@ -235,7 +237,7 @@ export interface PropGenerationStatusResponse {
 }
 
 // ============================================================
-// 角色状态接口
+// 初始状态变种接口
 // ============================================================
 
 /** 音色配置（参考 Seedance 1.5 + TTS 参数体系） */
@@ -253,7 +255,7 @@ export interface VoiceConfig {
   seedance_prompt?: string;      // Seedance 1.5 英文音色提示词
 }
 
-/** 用户在状态里自由添加的属性变量：key 为属性名，value 为内容，拼进状态提示词。 */
+/** 用户在初始状态变种里自由添加的属性变量：key 为属性名，value 为内容，拼进初始状态变种提示词。 */
 export interface StateAttribute {
   key: string;
   value: string;
@@ -264,12 +266,12 @@ export interface CharacterState {
   character_id: number;
   /** 工程归属：本地路由靠它定位工程文档，缺省时退回当前活动工程 */
   project_id?: number | null;
-  is_base_model?: boolean;    // 是否为基础白膜状态
+  is_base_model?: boolean;    // 是否为初始状态
   costume_id?: number | null; // 关联的服装ID
   name: string;
   description: string;
   appearance: string;
-  /** 当前状态的性格与表演方向，创建时可从白膜继承并随状态独立调整 */
+  /** 当前初始状态变种的性格与表演方向，创建时可从初始状态继承并独立调整 */
   personality?: string;
   gender?: 'male' | 'female' | 'unknown';
   image_url: string;
@@ -284,9 +286,9 @@ export interface CharacterState {
   age_stage?: string;        // 年龄阶段
   hairstyle?: string;        // 发型描述
   accessories?: string;      // 配饰JSON
-  body_elements?: string;    // 身体元素（纹身、疤痕、胎记等，白膜专用）
-  held_props?: string;       // 手持道具描述（当前状态下角色手里拿着或身上携带的物品）
-  // 状态快捷参数（编辑器预设芯片写入，生成提示词时自动拼装）
+  body_elements?: string;    // 身体元素（纹身、疤痕、胎记等，初始状态专用）
+  held_props?: string;       // 手持道具描述（当前初始状态变种下角色手里拿着或身上携带的物品）
+  // 初始状态变种快捷参数（编辑器预设芯片写入，生成提示词时自动拼装）
   expression?: string;       // 表情
   pose?: string;             // 姿态 / 动作
   lighting?: string;         // 光线
@@ -302,9 +304,9 @@ export interface CharacterState {
   /** 上一次生成失败的原因（服务层回写）；失败态需要可重试，不能只停在「生成中」 */
   generation_error?: string | null;
   generation_job_id?: string | null;
-  // 状态分类和标签
-  state_category?: StateCategory | StateCategory[];  // 状态分类（支持多选）
-  tags?: string;                   // 状态标签JSON数组
+  // 初始状态变种分类和标签
+  state_category?: StateCategory | StateCategory[];  // 初始状态变种分类（支持多选）
+  tags?: string;                   // 初始状态变种标签JSON数组
   // 音色配置
   voice_config?: VoiceConfig | string | null;
   // 关联服装资产信息（LEFT JOIN costumes）
@@ -328,18 +330,18 @@ export function isStaleGeneratingState(
   return Number.isFinite(updated) && now - updated >= GENERATING_STALE_MS;
 }
 
-// 状态分类类型
+// 初始状态变种分类类型
 export type StateCategory = 'daily' | 'costume' | 'time' | 'effect';
 
-// 状态分类配置
+// 初始状态变种分类配置
 export const STATE_CATEGORIES: { key: StateCategory; label: string; color: string; icon: string }[] = [
-  { key: 'daily', label: '日常状态', color: 'blue', icon: 'User' },
+  { key: 'daily', label: '日常变种', color: 'blue', icon: 'User' },
   { key: 'costume', label: '服装变化', color: 'pink', icon: 'Shirt' },
   { key: 'time', label: '时间相关', color: 'purple', icon: 'Clock' },
-  { key: 'effect', label: '效果状态', color: 'amber', icon: 'Sparkles' },
+  { key: 'effect', label: '效果变种', color: 'amber', icon: 'Sparkles' },
 ];
 
-// 角色状态变更历史记录
+// 初始状态变种变更历史记录
 export interface CharacterStateHistoryEntry {
   id: number;
   character_id: number;
@@ -631,7 +633,7 @@ export interface GenerateCharacterPromptParams {
   basePromptBack?: string;
   /** 用户对优化方向的自然语言建议（可选） */
   userNote?: string;
-  /** 角色状态 ID（为状态生成时传入） */
+  /** 初始状态变种 ID（为其生成时传入） */
   stateId?: number;
 }
 
@@ -875,23 +877,23 @@ export async function updateCharacterUseReferenceImages(
   return response.json();
 }
 // ============================================================
-// 角色状态 API
+// 初始状态变种 API
 // ============================================================
 
 /**
- * 获取角色的所有状态
+ * 获取角色的所有状态记录（含初始状态与初始状态变种）
  */
 export async function fetchCharacterStates(characterId: number): Promise<CharacterState[]> {
   const response = await fetch(`/api/characters/${characterId}/states`);
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '获取角色状态失败');
+    throw new Error(result.message || '获取初始状态变种失败');
   }
   const data = await response.json();
   return (data.states || []).map(normalizeStateUrls);
 }
 /**
- * 创建角色状态
+ * 创建初始状态变种
  */
 export async function createCharacterState(
   characterId: number,
@@ -906,14 +908,14 @@ export async function createCharacterState(
   });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '创建角色状态失败');
+    throw new Error(result.message || '创建初始状态变种失败');
   }
   const result = await response.json();
   return normalizeStateUrls(result.state);
 }
 
 /**
- * 更新角色状态
+ * 更新初始状态变种
  */
 export async function updateCharacterState(
   characterId: number,
@@ -929,14 +931,14 @@ export async function updateCharacterState(
   });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '更新角色状态失败');
+    throw new Error(result.message || '更新初始状态变种失败');
   }
   const result = await response.json();
   return normalizeStateUrls(result.state);
 }
 
 /**
- * 清除白膜角色设定图（让用户可重新生成）
+ * 清除初始状态角色设定图（让用户可重新生成）
  * 后端会同步清空 character_states 的 image_url/三视图 URL 以及 characters 表的 image_url/character_sheet_url
  */
 export async function deleteCharacterStateBaseModelImage(
@@ -951,14 +953,14 @@ export async function deleteCharacterStateBaseModelImage(
   });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '清除白膜角色设定图失败');
+    throw new Error(result.message || '清除初始状态角色设定图失败');
   }
   const result = await response.json();
   return normalizeStateUrls(result.state);
 }
 
 /**
- * 删除角色状态
+ * 删除初始状态变种
  */
 export async function deleteCharacterState(
   characterId: number,
@@ -972,12 +974,12 @@ export async function deleteCharacterState(
   });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '删除角色状态失败');
+    throw new Error(result.message || '删除初始状态变种失败');
   }
 }
 
 /**
- * 激活角色状态
+ * 激活初始状态变种
  */
 export async function activateCharacterState(
   characterId: number,
@@ -993,14 +995,14 @@ export async function activateCharacterState(
   });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '激活状态失败');
+    throw new Error(result.message || '激活初始状态变种失败');
   }
   const data = await response.json();
   return normalizeStateUrls(data.state);
 }
 
 /**
- * 复制角色状态
+ * 复制初始状态变种
  */
 export async function duplicateCharacterState(
   characterId: number,
@@ -1017,15 +1019,15 @@ export async function duplicateCharacterState(
   });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.message || '复制状态失败');
+    throw new Error(result.message || '复制初始状态变种失败');
   }
   const data = await response.json();
   return normalizeStateUrls(data.state);
 }
 
 /**
- * 为角色状态生成三视图
- * 后端会自动从角色和状态数据中组装外貌属性（appearance/outfit/hairstyle/accessories/age_stage）
+ * 为初始状态变种生成三视图
+ * 后端会自动从角色和初始状态变种数据中组装外貌属性（appearance/outfit/hairstyle/accessories/age_stage）
  */
 export async function generateCharacterStateViews(
   characterId: number,
@@ -1047,7 +1049,7 @@ export async function generateCharacterStateViews(
     if (!response.ok) {
       const result = await response.json();
       const requestTimeout = response.status === 408 || response.status === 504;
-      const err: any = new Error(requestTimeout ? '启动角色状态图生成超时，请检查网络后重试' : result.message || '启动生成失败');
+      const err: any = new Error(requestTimeout ? '启动初始状态变种图生成超时，请检查网络后重试' : result.message || '启动生成失败');
       if (requestTimeout) err.code = 'GENERATION_TIMEOUT';
       else if (result.code) err.code = result.code;
       throw err;
@@ -1055,7 +1057,7 @@ export async function generateCharacterStateViews(
     return await response.json();
   } catch (error: any) {
     if (error?.name === 'AbortError') {
-      const err: any = new Error('启动角色状态图生成超时（30 秒），请检查网络后重试');
+      const err: any = new Error('启动初始状态变种图生成超时（30 秒），请检查网络后重试');
       err.code = 'GENERATION_TIMEOUT';
       throw err;
     }
@@ -1375,7 +1377,7 @@ export interface ProjectBinding {
   project_type?: string;
 }
 // ============================================================
-// （已移除）按项目画风渲染的角色状态 / 场景缓存接口
+// （已移除）按项目画风渲染的初始状态变种 / 场景缓存接口
 // 该模块已在 2026-04 下线，渲染通过三视图管线统一处理
 // ============================================================
 
@@ -1444,7 +1446,7 @@ export async function aiGenerateCharacterDraft(params: {
   return data;
 }
 
-/** 确认草稿 → 落库 + 启动白膜 workflow */
+/** 确认草稿 → 落库 + 启动初始状态 workflow */
 export async function aiCommitCharacterDraft(params: {
   projectId: number;
   draft: AiCharacterDraft;
@@ -1463,7 +1465,7 @@ export async function aiCommitCharacterDraft(params: {
   return data;
 }
 
-/** 白膜完成后，启动默认服装状态画风版 workflow */
+/** 初始状态完成后，启动默认服装初始状态变种画风版 workflow */
 export async function generateDefaultCostumeState(
   characterId: number,
   params: { imageModel?: string; textModel?: string } = {}
@@ -1476,7 +1478,7 @@ export async function generateDefaultCostumeState(
     body: JSON.stringify(params)
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data?.message || '启动默认服装状态画风版失败');
+  if (!response.ok) throw new Error(data?.message || '启动默认服装初始状态变种画风版失败');
   return data;
 }
 

@@ -47,7 +47,7 @@ const zhCN = {
     recentNone: '暂无最近工程',
     recentLoading: '加载中…',
     recentManage: '管理全部工程…',
-    save: '保存',
+    save: '保存工程',
     saveAll: '全部保存',
     closeWindow: '关闭窗口',
     undo: '撤销',
@@ -969,7 +969,7 @@ const zhCN = {
       clear: '清除分组筛选',
     },
     heldProps: {
-      title: '来自角色状态的手持道具',
+      title: '来自初始状态变种的手持道具',
       createAndGenerate: '创建道具并生成设定图',
       selectImageModelFirst: '请先选择图像生成模型',
       propCreated: '道具「{name}」已创建',
@@ -1013,11 +1013,11 @@ const zhCN = {
       script: '剧本操作',
       assets: '资产管理',
       animatic: 'Animatic 预览',
-      videoComposition: '视频合成',
     },
     // 快捷键描述
     descriptions: {
       // 全局
+      saveProject: '保存工程',
       navigateWorkspace: '切换到创作工作台',
       navigateAssets: '切换到资产管理',
       navigateProjects: '切换到我的工程',
@@ -1049,16 +1049,6 @@ const zhCN = {
       fullscreen: '全屏预览',
       muteToggle: '静音/取消静音',
       closePreview: '关闭预览',
-      // 视频合成
-      prevClip: '上一个片段',
-      nextClip: '下一个片段',
-      deleteClip: '删除选中的片段',
-      exportVideo: '导出视频',
-      clearTimeline: '清空时间线',
-      zoomIn: '放大时间线',
-      zoomOut: '缩小时间线',
-      resetZoom: '重置缩放',
-      togglePanel: '切换属性面板',
     },
   },
   // 错误处理
@@ -1237,12 +1227,10 @@ const zhCN = {
     comicDramaTabs: {
       script: '剧本生成',
       storyboard: '分镜设计',
-      composition: '视频合成',
     },
     comic_dramaTabs: {
       script: '剧本生成',
       storyboard: '分镜设计',
-      composition: '视频合成',
     },
     // 漫画工作台标签页
     mangaTabs: {
@@ -1314,10 +1302,6 @@ const zhCN = {
       assetManager: {
         title: '资产管理',
         desc: '角色三视图、场景、道具一站式管理',
-      },
-      videoComposer: {
-        title: '视频合成',
-        desc: '时间轴编辑、音轨、字幕，专业级输出',
       },
       aiEngine: {
         title: 'AI 引擎',

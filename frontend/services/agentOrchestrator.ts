@@ -17,6 +17,7 @@ import { ask as createAskCard, type AskCardData } from './agentAsk';
 import { IRREVERSIBLE_ACTIONS, MANUAL_ONLY_ACTIONS } from './agentActionCatalog';
 import { actionErrorText, actionSuccessText, isActionFailure } from './agentActionOutcome';
 import { toErrorMessage } from '../utils/errorMessage';
+import { WRITER_PRESETS } from './writerStyle';
 
 export interface AgentImage { type: 'image'; url: string; name?: string }
 export interface AgentHistoryItem { role: string; content: string; attachments?: AgentImage[] }
@@ -106,6 +107,74 @@ const AGENT_BLOCKED_ACTIONS = new Set([...MANUAL_ONLY_ACTIONS, ...IRREVERSIBLE_A
 const TASK_ACTIONS = new Set(['auto_storyboard', 'generate_frame', 'generate_video']);
 const DEFAULT_MAX_ROUNDS = 5;
 const IMAGE_BUDGET = 6;
+
+/** 美术风格变更语句（如「换个画风」「把美术风格改成水墨」） */
+const ART_STYLE_CHANGE_RE = /(?:(?:换|切换|改|更改|调整|修改|更换)[^。！!\n]{0,8}(?:画风|美术风格|画面风格|视觉风格|渲染风格))|(?:(?:画风|美术风格|画面风格|视觉风格|渲染风格)[^。！!\n]{0,8}(?:换|切换|改|更改|调整|修改|更换))/;
+/** 写手/笔法变更语句（如「换个写手」「我想要太宰治的文辞风格」） */
+const WRITER_CHANGE_RE = /(?:(?:换|切换|改|更改|调整|修改|更换|不要|别用)[^。！!\n]{0,10}(?:写手|笔法|文笔|文辞|笔触|写作风格|文风))|(?:(?:写手|笔法|文笔|文辞|笔触|写作风格|文风)[^。！!\n]{0,10}(?:换|切换|改|更改|调整|修改|更换))|(?:(?:想要|我要|以后用|以后都?用|换成|改为|用)[^。！!\n]{0,14}(?:文辞|文笔|笔法|文风|写作风格|写手))/;
+/** 生成参数变更语句（如「把分辨率改成1080p」「画面比例换成16:9」） */
+const GEN_SETTINGS_CHANGE_RE = /(?:(?:改|更改|调整|修改|设置|换成|改为|切换)[^。！!\n]{0,8}(?:分辨率|画面比例|画幅|图片比例|视频比例))|(?:(?:分辨率|画面比例|画幅|图片比例|视频比例)[^。！!\n]{0,8}(?:换|切换|改|更改|调整|修改|设置))/;
+const SETTINGS_CHANGE_RE = new RegExp(
+  [ART_STYLE_CHANGE_RE.source, WRITER_CHANGE_RE.source, GEN_SETTINGS_CHANGE_RE.source].join('|'),
+);
+const AGENT_FEEDBACK_PREFIX_RE = /^【(?:执行结果|系统核验|系统拦截)】/;
+
+/** 明确的剧本创作/修订意图：出现这些词时本轮不是「纯改设置」 */
+export const SCRIPT_CONTENT_INTENT_RE = /(?:写|重写|再写|续写|改写|修改|编辑|润色|生成|创作|新建|加一段).{0,6}剧本|剧本.{0,4}(?:重写|改写|修改|润色|写|生成)|故事|续写|重写|再写|改写|创作|写一|写个|写第|写本|写.{0,2}第.{1,4}集|新一集|下一集|大纲|台词|旁白|对白|剧情|润色|第.{1,4}[场幕句行]|删(?:掉|除).{0,4}(?:段|句|行|台词|剧情|场)/;
+export const STORYBOARD_INTENT_RE = /拆分|拆解|重新拆分|分成.{0,4}分镜/;
+export const MEDIA_GEN_INTENT_RE = /出图|重出|生成图|生成.{0,4}图|出视频|生成视频|首帧|尾帧|重新生成|重跑|重做/;
+const MEDIA_GEN_ACTIONS = ['generate_frame', 'generate_video', 'generate_base_model', 'generate_studio_nine_grid', 'generate_prop_image'];
+
+export function isSettingsChangeText(text: string): boolean {
+  return SETTINGS_CHANGE_RE.test(String(text || ''));
+}
+
+function guardUserTexts(history: AgentHistoryItem[], userText: string): string[] {
+  const texts = history
+    .filter((m) => m.role === 'user')
+    .map((m) => String(m.content || ''))
+    .filter((t) => t && !AGENT_FEEDBACK_PREFIX_RE.test(t));
+  const current = String(userText || '').trim();
+  if (current && texts[texts.length - 1] !== current) texts.push(current);
+  return texts;
+}
+
+/**
+ * 在「改设置」对话（换画风/换写手/改分辨率等）里，本轮没有明确要求生成/重写的内容动作。
+ * 返回应拦截的 action 集合：首次设置指令或对设置澄清 ask 的回答都会命中。
+ * 用户同时明确要求重写剧本/拆分/重新出图时，对应类别的动作放行。
+ */
+export function getSettingsOnlyBlockedActions(history: AgentHistoryItem[], userText: string): Set<string> {
+  const blocked = new Set<string>();
+  const texts = guardUserTexts(history, userText);
+  if (texts.length === 0) return blocked;
+  const last = texts[texts.length - 1];
+  const prev = texts.length > 1 ? texts[texts.length - 2] : '';
+  let trigger = '';
+  if (isSettingsChangeText(last)) trigger = last;
+  else if (prev && isSettingsChangeText(prev)) trigger = prev;
+  if (!trigger) return blocked;
+  const combined = trigger === last ? last : `${prev}\n${last}`;
+
+  if (!SCRIPT_CONTENT_INTENT_RE.test(combined)) {
+    blocked.add('generate_script');
+    blocked.add('create_script');
+    blocked.add('update_script');
+  }
+  if (!STORYBOARD_INTENT_RE.test(combined)) blocked.add('auto_storyboard');
+  if (!MEDIA_GEN_INTENT_RE.test(combined)) {
+    for (const a of MEDIA_GEN_ACTIONS) blocked.add(a);
+  }
+  // 用户点名作家时不能交给 cast_writer 按题材另选（可能选到别人）；只有「按题材帮我选一位」才放行
+  const namedWriter = WRITER_PRESETS.find((w) => combined.includes(w.name) || combined.toLowerCase().includes(w.nameEn.toLowerCase()));
+  const wantsAutoCast = /按题材|帮我选|帮我挑|选一位|换一位|推荐一位|自动选|你来选/.test(combined);
+  if (namedWriter && !wantsAutoCast) blocked.add('cast_writer');
+  return blocked;
+}
+
+export function isPureSettingsChangeConversation(history: AgentHistoryItem[], userText: string): boolean {
+  return getSettingsOnlyBlockedActions(history, userText).size > 0;
+}
 
 export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts): Promise<AgentLoopResult> {
   const MAX_ROUNDS = input.maxRounds ?? DEFAULT_MAX_ROUNDS;
@@ -205,10 +274,35 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
     history.push({ role: 'assistant', content: planData.reply || '' });
     ports.tracker.complete(`第 ${round + 1} 轮规划返回`);
 
+    // 改设置（画风/写手/生成参数）不是内容创作：拦截模型在纯改设置对话里误触发的内容生成/重写动作
+    const settingsBlocked = getSettingsOnlyBlockedActions(history, userText);
+    const blockedActions = actions.filter((a) => settingsBlocked.has(a.action));
+    const runnableActions = blockedActions.length
+      ? actions.filter((a) => !settingsBlocked.has(a.action))
+      : actions;
+    const blockedNames = Array.from(new Set(blockedActions.map((a) => a.action)));
+    const scriptBlocked = blockedNames.some((n) => ['generate_script', 'create_script', 'update_script'].includes(n));
+    const blockedNote = blockedActions.length
+      ? (scriptBlocked
+        ? `【系统拦截】当前是更换工程设置（画风/写手/生成参数）请求，不是内容创作请求：已拦截 ${blockedNames.join('、')}。改设置只写工程设置，不生成/重写/拆分剧本与分镜；美术风格用 update_project_settings（临时用 set_temp_art_style），写手用 update_project_settings{writerKey}（临时用 set_temp_writer；点名写手时别用 cast_writer 另选），生成参数用 update_project_settings。待用户明确要求写/重写剧本或重做分镜时再执行对应动作。`
+        : `【系统拦截】当前是更换工程设置的请求，用户没有要求生成或重做内容：已拦截 ${blockedNames.join('、')}。请先完成设置更新并告知用户；只有用户明确要求重新生成时才可执行这些动作。${blockedNames.includes('cast_writer') ? ' 用户已点名写手：按【可用代笔写手】表映射 writerKey，用 update_project_settings{writerKey} 或 set_temp_writer 指定，不要另选。' : ''}`)
+      : '';
+    if (blockedActions.length > 0 && runnableActions.length === 0) {
+      history.push({
+        role: 'user',
+        content: `${blockedNote} 请按上述要求改用 update_project_settings / set_temp_* 等设置动作或直接回复用户，不要再次输出被拦截的动作。`,
+      });
+      if (round >= MAX_ROUNDS - 1 && !roundReply.trim()) {
+        roundReply = '本轮只更新工程设置，已拦截误触发的内容生成动作。';
+      }
+      ports.tracker.complete('已拦截设置变更对话中误触发的内容生成动作，回喂模型纠偏');
+      continue;
+    }
+
     // 无自动动作 → agent 收敛，结束循环。
     // 但若模型请求了人工动作，正文会停在「我打算去做…」的承诺上、看完没反馈；
     // 改为回喂一次说明让模型基于已有信息收敛出最终回复，不静默丢弃。
-    if (actions.length === 0) {
+    if (runnableActions.length === 0) {
       // 被拦下的动作不能静默丢弃：人工动作要用户去界面点，不可逆动作要用户
       // 在气泡按钮里确认。回喂一次说明后收敛，不再让模型重复发同一批动作。
       const blockedNotes: string[] = [];
@@ -246,15 +340,16 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
       break;
     }
 
-    ports.onRoundPlan(round, actions.length, actions.map((a) => a.label || a.action).join('、'));
+    ports.onRoundPlan(round, runnableActions.length, runnableActions.map((a) => a.label || a.action).join('、'));
 
     // 执行动作，收集观察结果
     const observations: string[] = [];
+    if (blockedNote) observations.push(blockedNote);
     // 本轮启动的后台长任务：由 waitForLongTasks 挂载到终态后再交还模型
     const startedJobs: Array<{ jobId: string; label: string }> = [];
     roundImages = []; // 本轮内联的图片，随观察消息一起回喂
     let askedUser = false;
-    for (const a of actions) {
+    for (const a of runnableActions) {
       if (ports.shouldAbort?.()) break;
       const label = a.label || a.action;
       // ask：生成澄清卡片并暂停整个 agent 循环；选项或自定义回答会作为下一条用户消息回传。
@@ -340,7 +435,7 @@ export async function runAgentLoop(input: AgentLoopInput, ports: AgentLoopPorts)
         const logIndex = executedLog.length;
         executedLog.push(failed ? `✗ ${label}` : `✓ ${label}`);
         const isTask = TASK_ACTIONS.has(a.action);
-        // 所有返回 jobId 的动作都挂了后台任务卡片（白膜/九宫格/道具图等也在此列）；
+        // 所有返回 jobId 的动作都挂了后台任务卡片（初始状态/九宫格/道具图等也在此列）；
         // generate_script 的 handleAction 内部已轮询到终态，不再二次等待。
         const jobResult = result && typeof result === 'object' && result.jobId != null && a.action !== 'generate_script';
         if (failed) {

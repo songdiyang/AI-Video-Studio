@@ -30,11 +30,12 @@ const LoadingFallback = () => (
 );
 
 // 页面过渡动画包装组件
+// 不加 filter/blur：滤镜会让后代 position:fixed（右键菜单、弹层）改以本容器为包含块而错位，整页模糊过渡也耗性能
 const PageTransition: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <motion.div
-    initial={{ opacity: 0, y: 12, filter: 'blur(4px)' }}
-    animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-    exit={{ opacity: 0, y: -8, filter: 'blur(2px)' }}
+    initial={{ opacity: 0, y: 12 }}
+    animate={{ opacity: 1, y: 0 }}
+    exit={{ opacity: 0, y: -8 }}
     transition={{ duration: 0.25, ease: [0.25, 0.46, 0.45, 0.94] }}
     className="h-full"
   >
@@ -126,7 +127,7 @@ const PendingProjectOpen: React.FC = () => {
         const meta = await openProject(path);
         if (disposed) return;
         const project = mapLocalProject(meta);
-        switchProject(project);
+        if (!(await switchProject(project))) return;
         localStorage.setItem('nanostory_last_project_id', String(project.id));
         navigate('/');
       } catch (err) {
@@ -166,6 +167,7 @@ const PendingProjectOpen: React.FC = () => {
 };
 
 import AgentCursorOverlay from './components/AgentCursorOverlay';
+import EditPreviewHost from './components/EditPreview/EditPreviewHost';
 
 const App: React.FC = () => {
   // 定期清理过期附件缓存
@@ -225,6 +227,7 @@ const App: React.FC = () => {
                     </Layout>
                     <PendingProjectOpen />
                     <UpdatePrompt />
+                    <EditPreviewHost />
                   </StoryboardBridgeProvider>
                 </AIAssistantProvider>
               </WorkbenchProvider>

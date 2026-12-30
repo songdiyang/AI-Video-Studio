@@ -148,7 +148,71 @@ test('文本：默认 openai 协议仍走 chat/completions（回归）', async (
     const res = await mod.chatText({ model: maasModel('qwen3.8-flash'), messages: [{ role: 'user', content: 'hi' }] });
     assert.match(calls[0].url, /\/chat\/completions$/);
     assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-test');
+    const body = JSON.parse(calls[0].init.body);
+    assert.equal(body.max_tokens, 8192, 'openai 兼容通道也要显式给输出上限，避免被厂商默认值截断');
     assert.equal(res.content, 'OK');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('文本流式（openai 协议）：请求体带 max_tokens 并正确解码 SSE', async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  const frames = [
+    'data: {"choices":[{"delta":{"content":"第一场"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"\\n老李：来了。"}}]}\n\n',
+    'data: [DONE]\n\n',
+  ].join('');
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const bytes = new TextEncoder().encode(frames);
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(bytes); controller.close(); },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  try {
+    let streamed = '';
+    const res = await mod.chatTextStream({
+      model: maasModel('qwen3.7-plus'),
+      messages: [{ role: 'user', content: '写剧本' }],
+      onDelta: (delta) => { streamed += delta; },
+    });
+    const body = JSON.parse(calls[0].init.body);
+    assert.equal(body.max_tokens, 8192);
+    assert.equal(body.stream, true);
+    assert.equal(streamed, '第一场\n老李：来了。');
+    assert.equal(res.content, '第一场\n老李：来了。');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('文本：厂商拒绝 max_tokens 超上限时自动解析上限并降级重试，结果不落空', async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const body = JSON.parse(init.body);
+    if (body.max_tokens > 4096) {
+      return new Response(JSON.stringify({
+        message: 'The parameter `max_tokens` specified in the request are not valid: integer above maximum value, expected a value <= 4096, but got 8192 instead.',
+      }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '降级后成功' } }],
+      usage: { prompt_tokens: 3, completion_tokens: 2 },
+    }), { status: 200 });
+  };
+  try {
+    const res = await mod.chatText({
+      model: maasModel('qwen3.8-flash'),
+      messages: [{ role: 'user', content: '写剧本' }],
+    });
+    assert.equal(calls.length, 2, '首次 8192 被拒后应自动重试一次');
+    assert.equal(JSON.parse(calls[0].init.body).max_tokens, 8192);
+    assert.equal(JSON.parse(calls[1].init.body).max_tokens, 4096);
+    assert.equal(res.content, '降级后成功');
   } finally {
     globalThis.fetch = originalFetch;
   }

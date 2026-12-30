@@ -4,9 +4,10 @@
 import React, { useEffect, useState } from 'react';
 import { Progress } from '@heroui/react';
 import { Loader2, CheckCircle2, XCircle, Clock, Image as ImageIcon, Video, LayoutList, ListTodo, ChevronDown, FileText } from 'lucide-react';
-import { getWorkflowStatus, ApiError, WorkflowJob } from '../../hooks/useWorkflow';
+import { getWorkflowStatus, ApiError, WorkflowJob, extractWorkflowMedia } from '../../hooks/useWorkflow';
 import type { TaskCardData } from './types';
-import { pushInternalMail } from '../../services/localMail';
+import { pushTaskResultMail } from '../../services/localMail';
+import { getLongTask, getLongTaskActiveProject, getLongTaskActiveProjectName, registerLongTask, updateLongTask } from '../../services/longTasks';
 
 /** 轮询间隔：与 generate_script 先例、全局任务队列一致 */
 const POLL_MS = 2000;
@@ -28,20 +29,7 @@ const computeProgress = (job: WorkflowJob): number => {
 };
 
 /** 从末任务 result_data 扫描媒体 URL（图片/视频落地字段命名见 localWorkflow） */
-const extractMediaUrl = (job: WorkflowJob): string | null => {
-  const task = job.tasks?.[job.tasks.length - 1];
-  const rd = task?.result_data;
-  if (!rd || typeof rd !== 'object') return null;
-  const keys =
-    job.tasks && task && /video/i.test(task.task_type || '')
-      ? ['video_url', 'videoUrl', 'url']
-      : ['imageUrl', 'image_url', 'first_frame_url', 'firstFrameUrl', 'url'];
-  for (const k of keys) {
-    const v = (rd as Record<string, any>)[k];
-    if (typeof v === 'string' && v) return v;
-  }
-  return null;
-};
+const extractMediaUrl = (job: WorkflowJob): string | null => extractWorkflowMedia(job)?.url ?? null;
 
 type CardStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -71,6 +59,37 @@ const rememberTerminal = (jobId: string, next: CardState) => {
   terminalMemo.set(jobId, next);
 };
 
+const TERMINAL_CARD_STATUS: ReadonlySet<CardStatus> = new Set(['completed', 'failed', 'cancelled']);
+
+/** 从持久化的长任务注册表还原卡片状态（重启/重开后先于轮询读到上次进度与终态） */
+const stateFromRegistry = (jobId: string): CardState | null => {
+  const record = getLongTask(jobId);
+  if (!record) return null;
+  return {
+    status: record.status,
+    progress: record.progress,
+    current: record.current,
+    total: record.total,
+    mediaUrl: null,
+    error: record.error ?? null,
+  };
+};
+
+/** 进度持久化：每次状态变化写入长任务注册表（localStorage），不依赖工作流记录仍存在 */
+const persistProgress = (jobId: string, task: TaskCardData, next: CardState) => {
+  // 记录曾被挤出上限时补登记，避免这张卡片的进度再也无法持久化
+  if (!getLongTask(jobId)) {
+    registerLongTask({ jobId, title: task.title, kind: task.kind });
+  }
+  updateLongTask(jobId, {
+    status: next.status,
+    progress: next.progress,
+    current: next.current,
+    total: next.total,
+    error: next.error,
+  });
+};
+
 const KIND_META = {
   storyboard: { label: '分镜拆分', Icon: LayoutList },
   image: { label: '分镜图', Icon: ImageIcon },
@@ -98,21 +117,43 @@ const STATUS_ICON: Record<CardStatus, React.ReactNode> = {
 /** 已发过站内信的任务终态（避免卡片重挂时重复通知） */
 const MAILED_TERMINAL = new Set<string>();
 
+/** 站内信工程归属：优先取长任务登记时的工程快照，缺失时回退当前活动工程 */
+function resolveMailProject(jobId?: string): { projectId: number | null; projectName: string | null } {
+  const record = jobId ? getLongTask(jobId) : null;
+  const activeId = getLongTaskActiveProject();
+  const projectId = record?.projectId ?? (typeof activeId === 'number' ? activeId : null);
+  const projectName = record?.projectName
+    ?? (projectId !== null && projectId === activeId ? getLongTaskActiveProjectName() : null);
+  return { projectId, projectName };
+}
+
 /** 长任务终态 → 站内信通知（纯离线存储，InternalMailbox 即时刷新） */
-function notifyTaskFinished(task: TaskCardData, status: CardStatus, error: string | null): void {
+function notifyTaskFinished(
+  task: TaskCardData,
+  status: CardStatus,
+  error: string | null,
+  media?: { url: string; kind: 'video' | 'image' } | null,
+): void {
   if (!task.jobId) return;
   const key = `job:${task.jobId}:${status}`;
   if (MAILED_TERMINAL.has(key)) return;
   MAILED_TERMINAL.add(key);
 
   const completed = status === 'completed';
-  pushInternalMail({
-    title: completed ? `任务完成：${task.title}` : `任务未完成：${task.title}`,
-    content: completed
-      ? `AI 助手发起的「${task.title}」已完成，可以回到工作台查看结果。`
-      : `AI 助手发起的「${task.title}」${status === 'cancelled' ? '已取消' : '执行失败'}${error ? `：${error}` : '。'}`,
-    mail_type: completed ? 'system' : 'warning',
+  const { projectId, projectName } = resolveMailProject(task.jobId);
+  const scope = projectName ? `工程「${projectName}」中 ` : '';
+  pushTaskResultMail({
+    title: task.title,
+    outcome: completed ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed',
     dedupe_key: key,
+    project_id: projectId,
+    project_name: projectName,
+    media_url: media?.url ?? null,
+    media_kind: media?.kind ?? null,
+    error,
+    content: completed
+      ? `${scope}AI 助手发起的「${task.title}」已完成，可以回到工作台查看结果。`
+      : `${scope}AI 助手发起的「${task.title}」${status === 'cancelled' ? '已取消' : '执行失败'}${error ? `：${error}` : '。'}`,
   });
 }
 
@@ -204,6 +245,9 @@ const WorkflowTaskProgressCard: React.FC<TaskProgressCardProps> = ({ task }) => 
     // 重挂命中终态记忆时直接复原，不重新经历「运行中」
     const memo = task.jobId ? terminalMemo.get(task.jobId) : undefined;
     if (memo) return memo;
+    // 重启/重开：先按持久化注册表还原上次已知进度或终态
+    const seeded = task.jobId ? stateFromRegistry(task.jobId) : null;
+    if (seeded) return seeded;
     // 首次查询尚未返回：以「等待中」如实表达未知，不预先断言运行中
     return { status: 'pending', progress: 0, current: 0, total: 0, mediaUrl: null, error: null };
   });
@@ -216,6 +260,23 @@ const WorkflowTaskProgressCard: React.FC<TaskProgressCardProps> = ({ task }) => 
     const memo = terminalMemo.get(jobId);
     if (memo) {
       setState(memo);
+      return;
+    }
+    // 持久化的终态（重启后来自注册表）：结果已定，不再轮询，避免工作流记录被清理后误判失败；
+    // 已完成但缺媒体缩略图时只做一次尽力回填，失败保持现有终态
+    const seededTerminal = stateFromRegistry(jobId);
+    if (seededTerminal && TERMINAL_CARD_STATUS.has(seededTerminal.status)) {
+      if (seededTerminal.status === 'completed') {
+        void getWorkflowStatus(jobId)
+          .then((job) => {
+            if (stopped || job.status !== 'completed') return;
+            const mediaUrl = extractMediaUrl(job);
+            if (mediaUrl) {
+              setState((prev) => (prev.status === 'completed' && !prev.mediaUrl ? { ...prev, mediaUrl } : prev));
+            }
+          })
+          .catch(() => { /* 记录已清理等情况：保留持久化终态 */ });
+      }
       return;
     }
 
@@ -238,8 +299,12 @@ const WorkflowTaskProgressCard: React.FC<TaskProgressCardProps> = ({ task }) => 
     const commit = (next: CardState, memoize: boolean) => {
       if (memoize) {
         rememberTerminal(jobId, next);
-        notifyTaskFinished(task, next.status, next.error);
+        const media = next.status === 'completed' && next.mediaUrl
+          ? { url: next.mediaUrl, kind: task.kind === 'video' ? 'video' as const : 'image' as const }
+          : null;
+        notifyTaskFinished(task, next.status, next.error, media);
       }
+      persistProgress(jobId, task, next);
       setState(next);
     };
 

@@ -30,7 +30,7 @@ const ResourcePanelPlugin: React.FC = () => {
     return [...state.projectProps, ...extraProps];
   }, [state.projectProps, allPropNames]);
 
-  // 分镜级角色状态覆写
+  // 分镜级角色初始状态变种覆写
   const selectedSceneObj = scenes.find(s => s.id === selectedScene);
   const storyboardStates = selectedSceneObj?.characterStates || {};
 

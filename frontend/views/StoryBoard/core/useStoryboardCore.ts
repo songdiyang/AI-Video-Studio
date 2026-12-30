@@ -769,7 +769,7 @@ export function useStoryboardCore(options: UseStoryboardCoreOptions) {
   const selectedSceneData = useMemo(() => 
     scenes.find(s => s.id === selectedScene) || null, [scenes, selectedScene]);
 
-  // 分镜级角色状态覆写
+  // 分镜级角色初始状态变种覆写
   const storyboardStates = selectedSceneData?.characterStates || {};
   const effectiveProjectCharacters = useMemo(() => {
     if (Object.keys(storyboardStates).length === 0) return projectCharacters;

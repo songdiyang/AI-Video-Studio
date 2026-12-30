@@ -20,7 +20,7 @@ interface ReferenceImageManagerProps {
 /**
  * 参考图管理组件（精简版）
  * - 道具：上传一张道具设定图
- * - 角色：上传一张角色设定图作为白膜三视图生成参考
+ * - 角色：上传一张角色设定图作为初始状态三视图生成参考
  * - 不再区分正/侧/背三视图，也不再提供其他参考图
  * - 已上传的参考图自动参与生成，删除后回退到提示词生成
  */
@@ -33,7 +33,7 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
   const getAssetLabel = () => {
     if (assetType === 'prop') return '道具设定图';
     if (assetType === 'character') return '角色设定图';
-    if (assetType === 'character_state') return '状态设定图';
+    if (assetType === 'character_state') return '初始状态变种设定图';
     return '设定图';
   };
 
@@ -143,7 +143,7 @@ const ReferenceImageManager: React.FC<ReferenceImageManagerProps> = ({
         <div className="flex items-center gap-1.5 mb-2 min-w-0">
           <h4 className="text-xs font-medium shrink-0" style={{ color: 'var(--text-secondary)' }}>{assetLabel}</h4>
           <Tooltip
-            content={`上传后自动作为${assetType === 'prop' ? '道具' : assetType === 'character_state' ? '当前状态三视图' : '白膜三视图'}生成参考；删除后按提示词生成。`}
+            content={`上传后自动作为${assetType === 'prop' ? '道具' : assetType === 'character_state' ? '当前初始状态变种三视图' : '初始状态三视图'}生成参考；删除后按提示词生成。`}
             placement="right"
           >
             <HelpCircle className="w-3.5 h-3.5 shrink-0 cursor-help" style={{ color: 'var(--text-muted)' }} />

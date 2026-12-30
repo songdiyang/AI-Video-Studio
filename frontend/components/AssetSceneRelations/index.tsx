@@ -60,7 +60,7 @@ const AssetSceneRelations: React.FC<AssetSceneRelationsProps> = ({
             (prop) => prop.trim() === assetName.trim()
           );
         case 'costume':
-          // 服装通过角色状态关联，这里简化处理：检查角色名称或描述中是否提及
+          // 服装通过初始状态变种关联，这里简化处理：检查角色名称或描述中是否提及
           return scene.characters?.some((char) => {
             const charData = scene.linkedCharacters?.find(
               (lc) => lc.name === char
